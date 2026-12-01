@@ -21255,10 +21255,16 @@ function pcpPesosBind(content){
 }
 
 /* ---------- PCP / Quantidade de atendimento (23/11/2026, pedido do Marcelo) ----------
-   Tabela única cliente × dia da semana com a quantidade de atendimento prevista pra semana selecionada
-   — mesmo número que já aparece como "pessoas" em qualquer outra tela do PCP (soma de todos os itens de
-   refeição do contrato relevantes pra produção, ver PCP_TIPOS_PRODUCAO/pcpCalcularDia). Duas ações
-   separadas de propósito (decisão de 23/11, pra não misturar ajuste operacional com renegociação
+   Tabela cliente × dia da semana com a quantidade de atendimento prevista pra semana selecionada — mesmo
+   número que já aparece como "pessoas" em qualquer outra tela do PCP (soma dos itens de refeição do
+   contrato relevantes pra produção, ver PCP_TIPOS_PRODUCAO/pcpCalcularDia).
+   01/12/2026, pedido do Marcelo: 1 linha por cliente misturava almoço/jantar/ceia num número só — editar
+   não dava pra saber (nem mirar) qual atendimento estava sendo ajustado. Agora cada cliente ganha 1 linha
+   POR TURNO que ele de fato usa (ver pcpQuantTurnosDoContrato/pcpTurnoDoProduto) — cliente só de almoço
+   continua com 1 linha só, cliente com jantar/ceia também ganha linhas próprias pra cada um. O rascunho
+   (pcpQuantDraft), a distribuição proporcional (pcpQuantDistribuir) e as duas ações de salvar abaixo
+   passam a operar por turno, nunca misturando itens de turnos diferentes na mesma conta.
+   Duas ações separadas de propósito (decisão de 23/11, pra não misturar ajuste operacional com renegociação
    comercial):
    - "Ajustar só esta semana": grava em previsao_compra.quantidade_ajustada — o MESMO campo que a Lista
      de compra (Compras) usa, reaproveitado aqui sem duplicar mecanismo (pcpQuantGravarPrevisao, upsert
@@ -21270,19 +21276,29 @@ function pcpPesosBind(content){
    Cada ação é protegida também no banco (RLS): previsao_compra exige acesso 'compras' completo,
    contrato_itens exige 'contratos' completo — os botões ficam ocultos/desabilitados sem esse acesso,
    pra não oferecer uma ação que vai falhar. */
-function pcpQuantItensContrato(contratoId){
-  return itensDoContratoVenda(contratoId).filter(it => {
+// turno (01/12/2026, opcional): filtra também por almoco/jantar/ceia (ver pcpTurnoDoProduto), pra cada
+// linha da tabela mexer só nos itens do atendimento que ela representa. Sem turno, devolve os itens de
+// produção do contrato inteiro (comportamento de antes — nenhum chamador usa mais assim, mantido só como
+// fallback caso algo externo ainda chame sem turno).
+function pcpQuantItensContrato(contratoId, turno){
+  const itens = itensDoContratoVenda(contratoId).filter(it => {
     const cat = catalogoPorProduto(it.produto_id);
     return cat && PCP_TIPOS_PRODUCAO.has(cat.tipo_custo);
   });
+  return turno ? itens.filter(it => pcpTurnoDoProduto(it.produto_id) === turno) : itens;
 }
-function pcpQuantAtual(contratoId, dia, semana){
-  return pcpQuantItensContrato(contratoId).reduce((s, it) => s + (quantidadePrevista(contratoId, it.produto_id, dia, semana) || 0), 0);
+// turnos que este cliente de fato usa (tem pelo menos 1 item cadastrado nesse turno) — define quantas
+// linhas ele ganha na tabela. PCP_TURNOS[0] é "todos" (filtro de outras telas), por isso o slice(1).
+function pcpQuantTurnosDoContrato(contratoId){
+  return PCP_TURNOS.slice(1).filter(t => pcpQuantItensContrato(contratoId, t.id).length > 0);
 }
-function pcpQuantDraftKey(contratoId, dia){ return `${contratoId}|${dia}`; }
-function pcpQuantValorExibido(contratoId, dia, semana){
-  const k = pcpQuantDraftKey(contratoId, dia);
-  return pcpQuantDraft.has(k) ? pcpQuantDraft.get(k) : pcpQuantAtual(contratoId, dia, semana);
+function pcpQuantAtual(contratoId, turno, dia, semana){
+  return pcpQuantItensContrato(contratoId, turno).reduce((s, it) => s + (quantidadePrevista(contratoId, it.produto_id, dia, semana) || 0), 0);
+}
+function pcpQuantDraftKey(contratoId, turno, dia){ return `${contratoId}|${turno}|${dia}`; }
+function pcpQuantValorExibido(contratoId, turno, dia, semana){
+  const k = pcpQuantDraftKey(contratoId, turno, dia);
+  return pcpQuantDraft.has(k) ? pcpQuantDraft.get(k) : pcpQuantAtual(contratoId, turno, dia, semana);
 }
 // distribui o total novo (editado como 1 número só) entre os itens do cliente, proporcional à
 // participação atual de cada um — ex. Marmita 30 + Marmita especial 10 (total 40), editar pra 44 vira
@@ -21331,8 +21347,8 @@ async function pcpQuantSalvarSemana(){
   try{
     const ajustes = [];
     for(const [k, valStr] of pcpQuantDraft){
-      const [contratoId, dia] = k.split("|");
-      const itens = pcpQuantItensContrato(contratoId);
+      const [contratoId, turno, dia] = k.split("|");
+      const itens = pcpQuantItensContrato(contratoId, turno);
       if(!itens.length) continue;
       if(valStr === ""){
         itens.forEach(it => ajustes.push({ contratoId, produtoId: it.produto_id, dia, semana: pcpSemanaSel, valor: null }));
@@ -21358,14 +21374,19 @@ async function pcpQuantAtualizarContrato(){
   if(!confirm(`Isso vai alterar a quantidade CONTRATADA (a base usada em faturamento e nas próximas semanas, não só esta) em ${chavesComValor.length} combinação(ões) de cliente/dia marcadas nesta tabela. Confirma?`)) return;
   pcpQuantSalvando = true; renderPCP();
   try{
-    const porContrato = new Map(); // contratoId -> Map(dia -> valStr)
+    // chave agora é contrato×TURNO (01/12/2026) — cada turno tem seu próprio conjunto de itens/produtos
+    // (ver pcpQuantItensContrato), então a distribuição proporcional e a gravação em contrato_itens têm
+    // que rodar separadas por turno, senão a quantidade de almoço entraria na conta do jantar e vice-versa.
+    const porContratoTurno = new Map(); // "contratoId|turno" -> Map(dia -> valStr)
     chavesComValor.forEach(([k, valStr]) => {
-      const [contratoId, dia] = k.split("|");
-      if(!porContrato.has(contratoId)) porContrato.set(contratoId, new Map());
-      porContrato.get(contratoId).set(dia, valStr);
+      const [contratoId, turno, dia] = k.split("|");
+      const ct = `${contratoId}|${turno}`;
+      if(!porContratoTurno.has(ct)) porContratoTurno.set(ct, new Map());
+      porContratoTurno.get(ct).set(dia, valStr);
     });
-    for(const [contratoId, diasMap] of porContrato){
-      const itens = pcpQuantItensContrato(contratoId);
+    for(const [ct, diasMap] of porContratoTurno){
+      const [contratoId, turno] = ct.split("|");
+      const itens = pcpQuantItensContrato(contratoId, turno);
       if(!itens.length) continue;
       const itensAntigosPorProduto = new Map();
       itens.forEach(it => itensAntigosPorProduto.set(it.produto_id, it));
@@ -21392,26 +21413,36 @@ async function pcpQuantAtualizarContrato(){
   }
 }
 function pcpQuantHtml(unidadeFiltro, semana){
-  const linhas = [...contratos.entries()]
+  const clientes = [...contratos.entries()]
     .filter(([, ct]) => ct.ativo !== false)
     .filter(([, ct]) => !unidadeFiltro || unidadeFiltro === "todos" || ct.unidade === unidadeFiltro)
     .sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente)));
+  // 1 linha por cliente×turno (ver comentário no topo do bloco) — cliente sem nenhum item de produção
+  // (ex. só café) some da tabela, igual já acontecia antes (pcpQuantItensContrato vazio não tinha o que
+  // ajustar); cliente com só almoço ganha 1 linha, cliente com jantar/ceia também ganha a(s) sua(s).
+  const linhas = [];
+  clientes.forEach(([id, ct]) => pcpQuantTurnosDoContrato(id).forEach(turno => linhas.push({ id, ct, turno })));
   const podeAjustarSemana = temAcesso('compras', 'completo');
   const podeAtualizarContrato = temAcesso('contratos', 'completo');
   const avisoPermissao = (!podeAjustarSemana && !podeAtualizarContrato)
     ? `<div class="footnote" style="margin-bottom:10px; color:var(--warning, #b58105);">Seu acesso não inclui gravar em Compras nem em Contratos — a tabela abaixo é só de consulta pra você.</div>` : "";
   return `
-    <div class="footnote" style="margin:0 0 12px;">Quantidade de atendimento prevista por cliente, dia a dia, pra ${escapeHtml(rotuloSemana(semana))}. Editar aqui muda a mesma projeção usada em toda a aba PCP (mesmo número de "pessoas" de Produção/Volume por cliente/Açougue etc.).</div>
+    <div class="footnote" style="margin:0 0 12px;">Quantidade de atendimento prevista por cliente e turno (almoço/jantar/ceia), dia a dia, pra ${escapeHtml(rotuloSemana(semana))}. Editar aqui muda a mesma projeção usada em toda a aba PCP (mesmo número de "pessoas" de Produção/Volume por cliente/Açougue etc.) — cada linha ajusta só o atendimento que ela representa.</div>
     ${avisoPermissao}
     <div class="table-wrap">
       <table class="pcp-quant-table">
-        <thead><tr><th>Cliente</th>${DIAS_ORDEM.map(d => `<th style="text-align:center;">${DIA_LABEL[d].slice(0,3)}</th>`).join("")}</tr></thead>
+        <thead><tr><th>Cliente / turno</th>${DIAS_ORDEM.map(d => `<th style="text-align:center;">${DIA_LABEL[d].slice(0,3)}</th>`).join("")}</tr></thead>
         <tbody>
-          ${linhas.length ? linhas.map(([id, ct]) => `
-            <tr>
-              <td class="name-cell">${escapeHtml(ct.nome_cliente)}</td>
-              ${DIAS_ORDEM.map(d => `<td style="text-align:center;"><input type="number" min="0" step="1" class="pcp-quant-input" style="width:64px; text-align:center;" data-pcp-quant-id="${id}" data-pcp-quant-dia="${d}" value="${pcpQuantValorExibido(id, d, semana)}" ${podeAjustarSemana ? "" : "disabled"}></td>`).join("")}
-            </tr>`).join("") : `<tr><td colspan="8" class="empty-state">Nenhum contrato ativo para esta unidade.</td></tr>`}
+          ${linhas.length ? linhas.map((l,i) => {
+            // começo de um novo cliente (depois do primeiro) ganha uma borda mais forte em cima, só pra
+            // facilitar a leitura de onde um cliente termina e o outro começa quando ele tem 2-3 linhas.
+            const novoCliente = i > 0 && linhas[i-1].id !== l.id;
+            return `
+            <tr ${novoCliente ? `style="border-top:2px solid var(--border-strong, #ccc);"` : ""}>
+              <td class="name-cell">${escapeHtml(l.ct.nome_cliente)} <span class="footnote" style="margin:0;">— ${escapeHtml(l.turno.nome)}</span></td>
+              ${DIAS_ORDEM.map(d => `<td style="text-align:center;"><input type="number" min="0" step="1" class="pcp-quant-input" style="width:64px; text-align:center;" data-pcp-quant-id="${l.id}" data-pcp-quant-turno="${l.turno.id}" data-pcp-quant-dia="${d}" value="${pcpQuantValorExibido(l.id, l.turno.id, d, semana)}" ${podeAjustarSemana ? "" : "disabled"}></td>`).join("")}
+            </tr>`;
+          }).join("") : `<tr><td colspan="8" class="empty-state">Nenhum contrato ativo para esta unidade.</td></tr>`}
         </tbody>
       </table>
     </div>
@@ -22116,8 +22147,8 @@ async function renderPCP(){
   content.querySelector("#pcp-semana").addEventListener("change", e => { pcpSemanaSel = parseInt(e.target.value,10); pcpQuantDraft = new Map(); renderPCP(); });
   if(ehQuantidades){
     content.querySelectorAll(".pcp-quant-input").forEach(inp => inp.addEventListener("change", () => {
-      const k = pcpQuantDraftKey(inp.dataset.pcpQuantId, inp.dataset.pcpQuantDia);
-      const atual = pcpQuantAtual(inp.dataset.pcpQuantId, inp.dataset.pcpQuantDia, pcpSemanaSel);
+      const k = pcpQuantDraftKey(inp.dataset.pcpQuantId, inp.dataset.pcpQuantTurno, inp.dataset.pcpQuantDia);
+      const atual = pcpQuantAtual(inp.dataset.pcpQuantId, inp.dataset.pcpQuantTurno, inp.dataset.pcpQuantDia, pcpSemanaSel);
       // campo esvaziado de propósito (o valor exibido nunca nasce vazio) = pedido explícito de remover
       // o ajuste manual e voltar pra sugestão automática — diferente de só digitar de volta o mesmo
       // número de antes, que não é mudança nenhuma (sai do rascunho).
