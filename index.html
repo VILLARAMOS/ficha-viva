@@ -10703,8 +10703,13 @@ function mergeInsumosInto(target, source){ source.forEach((v,k) => target.set(k,
 function criarColetorReceitas(){
   const porInsumo = new Map(); // insumoId -> Map("dia|receita" -> kg)
   const porInsumoBloco = new Map(); // insumoId -> Map(bloco -> kg) — acha o bloco de maior uso (ver blocoComprasDoGrupoFicha)
+  // insumoId -> Map("dia|receita" -> Set(cardápio)) — pedido do Marcelo (01/12/2026, Açougue): saber de
+  // qual cardápio (Premium/Ultra/Marmita etc) vem cada preparo, já que a mesma receita pode atender mais
+  // de um cardápio na mesma semana/dia. Só é preenchido quando quem chama `add` passa cardapioLabel —
+  // os outros usos do coletor (Lista de compra, Requisição do estoque) seguem sem isso, de propósito.
+  const porInsumoCardapios = new Map();
   return {
-    add(insumoId, kg, receita, dia, bloco){
+    add(insumoId, kg, receita, dia, bloco, cardapioLabel){
       if(!kg || !receita) return;
       if(!porInsumo.has(insumoId)) porInsumo.set(insumoId, new Map());
       const porReceita = porInsumo.get(insumoId);
@@ -10714,8 +10719,22 @@ function criarColetorReceitas(){
       if(!porInsumoBloco.has(insumoId)) porInsumoBloco.set(insumoId, new Map());
       const bm = porInsumoBloco.get(insumoId);
       bm.set(b, (bm.get(b)||0) + kg);
+      if(cardapioLabel){
+        if(!porInsumoCardapios.has(insumoId)) porInsumoCardapios.set(insumoId, new Map());
+        const porReceitaCard = porInsumoCardapios.get(insumoId);
+        if(!porReceitaCard.has(k)) porReceitaCard.set(k, new Set());
+        porReceitaCard.get(k).add(cardapioLabel);
+      }
     },
     get(insumoId){ return porInsumo.get(insumoId) || new Map(); },
+    // cardápios (Premium/Ultra/Marmita…) que usam este insumo nesta receita/dia — ver comentário de
+    // porInsumoCardapios acima. Devolve [] quando não há nada registrado (chamador sem cardápio, ou
+    // ajuste geral que não está ligado a 1 cardápio só).
+    cardapios(insumoId, dia, receita){
+      const porReceitaCard = porInsumoCardapios.get(insumoId);
+      const set = porReceitaCard && porReceitaCard.get(`${dia}|${receita}`);
+      return set ? [...set].sort((a,b) => a.localeCompare(b,'pt-BR')) : [];
+    },
     // bloco (função do prato) que mais consome este insumo na semana — usado pra decidir em qual bloco
     // da Lista de compra impressa um insumo compartilhado entre categorias deve aparecer.
     blocoDominante(insumoId){
@@ -15388,6 +15407,24 @@ function pcpResolveRowProducao(almocoIdx, cat, contrato, semana, dia, quantidade
   }
   return { row, qtdEf };
 }
+// Rótulo do cardápio (Premium/Ultra/Marmita…) que este contrato usa pra este tipo de produto — mesma
+// régua de pcpResolveRowProducao acima (qual número de cardápio o contrato aponta), só que devolve o
+// nome em vez da linha de itens. Pedido do Marcelo (01/12/2026, Açougue): mostrar de qual cardápio vem
+// cada preparo no Mapa da semana/Preparo da semana/impressões — a mesma receita pode estar em mais de
+// um cardápio na mesma semana, por isso isso é resolvido por contrato/cliente, não globalmente por ficha.
+function pcpCardapioLabelContrato(cat, contrato){
+  if(cat.tipo_custo === "cardapio_refeicao"){
+    return contrato.cardapio_refeicao_num != null ? labelNumeroCardapio("refeicao", contrato.cardapio_refeicao_num) : null;
+  }
+  if(cat.tipo_custo === "cardapio_marmita"){
+    return contrato.cardapio_marmita_num != null ? labelNumeroCardapio("marmita", contrato.cardapio_marmita_num) : null;
+  }
+  if(cat.tipo_custo === "cardapio_marmita_especial"){
+    if(contrato.marmita_especial_ativo && contrato.cardapio_marmita_especial_num) return labelNumeroCardapio("marmita", contrato.cardapio_marmita_especial_num);
+    return contrato.cardapio_marmita_num != null ? labelNumeroCardapio("marmita", contrato.cardapio_marmita_num) : null;
+  }
+  return null;
+}
 function pcpProducaoUnidadeItem(almocoIdx, produtoId, contrato, contratoId, nomeCliente, semana, dia, quantidade, receitas, diretos, avisos, pessoasSubstituidas){
   const cat = catalogoPorProduto(produtoId);
   if(!cat || !PCP_TIPOS_PRODUCAO.has(cat.tipo_custo) || !quantidade) return;
@@ -15558,7 +15595,7 @@ function pcpSubReceitasDoDia(receitasTopo){
 // (essa função é só sobre os itens individuais daqui) — substituição continua sendo 1 coisa só pro dia
 // inteiro (ver comentário lá), então na impressão separada ela aparece como a diferença entre o total da
 // linha e a soma dos 3 turnos, não dividida entre eles.
-function pcpAcumularInsumosDia(dayDoc, numPessoas, acougueSet, buckets, pessoasSubstituidas, coletor, dia, ct, porClienteCtx, turno, porTurnoBuckets){
+function pcpAcumularInsumosDia(dayDoc, numPessoas, acougueSet, buckets, pessoasSubstituidas, coletor, dia, ct, porClienteCtx, turno, porTurnoBuckets, cardapioLabel){
   if(!dayDoc) return;
   (dayDoc.itens || []).forEach(it => {
     // 09/11/2026: mesma régua de pcpAcumularDia — `pessoasSubstituidas` é {proteina, completa} desde a
@@ -15607,7 +15644,7 @@ function pcpAcumularInsumosDia(dayDoc, numPessoas, acougueSet, buckets, pessoasS
         pt.set(insumoFinal, cur);
         porTurnoBuckets.set(destino, pt);
       }
-      if(coletor) coletor.add(insumoFinal, kgEf, nomeReceita, dia);
+      if(coletor) coletor.add(insumoFinal, kgEf, nomeReceita, dia, undefined, cardapioLabel);
       if(destino === "acougue" && porClienteCtx){
         const porInsumoCli = porClienteCtx.map.get(insumoFinal) || new Map();
         const chave = porClienteCtx.contratoId + "|" + porClienteCtx.produtoId;
@@ -15664,7 +15701,10 @@ function pcpCalcularRequisicaoDia(semana, dia, unidadeFiltro, coletor, servicosF
         // peso de expedição (11/11/2026): estendido da refeição transportada pra qualquer tipo de produção
         // (cat já é refeição/marmita/marmita especial, filtrado por PCP_TIPOS_PRODUCAO acima) — a baixa de
         // estoque da marmita passa a seguir o peso ajustado por cliente também, não só o cardápio padrão.
-        pcpAcumularInsumosDia(row, qtdEf, acougueSet, buckets, pessoasSubst, coletor, dia, ct, { map: porClienteAcougue, contratoId, nomeCliente: ct.nome_cliente, produtoId: ci.produto_id }, turnoItem, porTurnoBuckets);
+        // cardapioLabel (01/12/2026, pedido do Marcelo): de qual cardápio (Premium/Ultra/Marmita…) este
+        // contrato puxa este tipo de produto — só pra o coletor anotar junto do preparo do Açougue.
+        const cardapioLabel = pcpCardapioLabelContrato(cat, ct);
+        pcpAcumularInsumosDia(row, qtdEf, acougueSet, buckets, pessoasSubst, coletor, dia, ct, { map: porClienteAcougue, contratoId, nomeCliente: ct.nome_cliente, produtoId: ci.produto_id }, turnoItem, porTurnoBuckets, cardapioLabel);
       });
       if(teveItem) pcpAplicarSubstituicoesInsumos(dia, contratoId, buckets);
     });
@@ -15826,7 +15866,9 @@ function pcpAcgPreparoSemana(semana, unidadeFiltro, servicosFiltro, diasAtivos, 
       coletor.get(it.insumoId).forEach((kg, chave) => {
         const i = chave.indexOf("|");
         const receita = chave.slice(i+1);
-        linhas.push({ insumoId: it.insumoId, corte: it.nome, unidade: it.unidade, kg, receita, custo: kg * custoKg, ajusteGeral: pcpBuscarAjusteAcgGeral(dia, it.insumoId, receita) });
+        // cardapios (01/12/2026, pedido do Marcelo): de qual(is) cardápio(s) — Premium/Ultra/Marmita etc —
+        // vem este preparo, pra mostrar ao lado da receita no Preparo da semana e na impressão.
+        linhas.push({ insumoId: it.insumoId, corte: it.nome, unidade: it.unidade, kg, receita, custo: kg * custoKg, ajusteGeral: pcpBuscarAjusteAcgGeral(dia, it.insumoId, receita), cardapios: coletor.cardapios(it.insumoId, dia, receita) });
       });
     });
     linhas.sort((a,b) => a.corte.localeCompare(b.corte,'pt-BR') || a.receita.localeCompare(b.receita,'pt-BR'));
@@ -15896,20 +15938,28 @@ function pcpMapaCarnesSemana(semana, unidadeFiltro, servicosFiltro){
     const pessoasTot = pcpCalcularDia(semana, dia, unidadeFiltro, servicosFiltro).pessoasTot;
     return { dia, prep: prepPorDia[dia], itens: bucket ? bucket.itens : [], pessoasTot };
   });
-  const porCorte = new Map(); // insumoId -> {nome, unidade, porDia:[kg×7], total, custoTotal, receitas:Set}
+  const porCorte = new Map(); // insumoId -> {nome, unidade, porDia:[kg×7], total, custoTotal, receitas:Map(nome->Set(cardápio))}
   porDia.forEach((pd, idx) => {
     pd.itens.forEach(it => {
       const ins = insumos.get(it.insumoId);
       const custoKg = (ins && ins.custo_kg_l_und) || 0;
-      const c = porCorte.get(it.insumoId) || { nome: it.nome, unidade: it.unidade, porDia: DIAS_ORDEM.map(() => 0), total: 0, custoTotal: 0, receitas: new Set() };
+      const c = porCorte.get(it.insumoId) || { nome: it.nome, unidade: it.unidade, porDia: DIAS_ORDEM.map(() => 0), total: 0, custoTotal: 0, receitas: new Map() };
       c.porDia[idx] += it.kg;
       c.total += it.kg;
       c.custoTotal += it.kg * custoKg;
       porCorte.set(it.insumoId, c);
     });
   });
+  // cardapios por receita (01/12/2026, pedido do Marcelo): além do nome da receita, guarda de qual(is)
+  // cardápio(s) — Premium/Ultra/Marmita etc — ela vem, pra mostrar ao lado no Mapa da semana/impressão.
   porCorte.forEach((c, insumoId) => {
-    [...coletor.get(insumoId).keys()].forEach(chave => c.receitas.add(chave.slice(chave.indexOf("|")+1)));
+    [...coletor.get(insumoId).keys()].forEach(chave => {
+      const i = chave.indexOf("|");
+      const dia = chave.slice(0, i), receita = chave.slice(i+1);
+      if(!c.receitas.has(receita)) c.receitas.set(receita, new Set());
+      const destino = c.receitas.get(receita);
+      coletor.cardapios(insumoId, dia, receita).forEach(cd => destino.add(cd));
+    });
   });
   const cortes = [...porCorte.values()].sort((a,b) => b.total - a.total || a.nome.localeCompare(b.nome,'pt-BR'));
   const pessoasPorDia = porDia.map(pd => pd.pessoasTot);
@@ -18175,12 +18225,19 @@ function pcpAjusteGeralBind(content, semana, unidadeFiltro){
     });
   });
 }
+// Texto "Receita — Cardápio1, Cardápio2" pra mostrar ao lado do preparo (corte/receita) no Açougue —
+// pedido do Marcelo (01/12/2026): saber de qual cardápio (Premium/Ultra/Marmita etc) vem cada preparo,
+// na tela e na impressão do Mapa da semana e do Preparo da semana/cortes por dia. Sem cardápio conhecido
+// (ex.: ajuste geral manual, não ligado a 1 cliente/contrato) mostra só a receita, sem travessão vazio.
+function pcpAcgReceitaCardapioTxt(receita, cardapios){
+  return (cardapios && cardapios.length) ? `${receita} — ${cardapios.join(", ")}` : receita;
+}
 function pcpAcgPreparoDiaHtml(diaInfo, semana, unidadeFiltro){
   const { dia, data, linhas, custoDia, porCliente, pessoasTot } = diaInfo;
   return `<div class="panel" style="margin-bottom:14px;">
     <div class="panel-head"><h3 style="font-size:13.5px;">${escapeHtml(DIA_LABEL[dia]||dia)} · ${escapeHtml(fmtDataCompleta(data))}</h3><span class="hint">${linhas.length} item${linhas.length===1?"":"s"} · Pessoas atendidas: <strong>${fmtNum(pessoasTot||0,0)}</strong> · Custo do dia: <strong>${fmtMoney(custoDia)}</strong></span></div>
-    <div class="panel-body"><div class="table-wrap"><table><thead><tr><th>Corte (Receita)</th><th style="text-align:right;">Quantidade</th><th>Data de utilização</th><th style="text-align:right;">Custo total</th><th>Ajuste de produção (+/- kg)</th></tr></thead><tbody>
-      ${linhas.length ? linhas.map(l => `<tr><td class="name-cell">${escapeHtml(l.corte)} <span class="footnote" style="margin:0;">(${escapeHtml(l.receita)})</span></td><td class="num-cell">${fmtNum(l.kg,3)} ${escapeHtml(l.unidade)}</td><td>${escapeHtml(fmtData(data))}</td><td class="num-cell">${fmtMoney(l.custo)}</td><td>${pcpAjusteGeralCelHtml(l, dia)}</td></tr>`).join("") : `<tr><td colspan="5" class="footnote">Nada a cortar neste dia.</td></tr>`}
+    <div class="panel-body"><div class="table-wrap"><table><thead><tr><th>Corte (Receita — Cardápio)</th><th style="text-align:right;">Quantidade</th><th>Data de utilização</th><th style="text-align:right;">Custo total</th><th>Ajuste de produção (+/- kg)</th></tr></thead><tbody>
+      ${linhas.length ? linhas.map(l => `<tr><td class="name-cell">${escapeHtml(l.corte)} <span class="footnote" style="margin:0;">(${escapeHtml(pcpAcgReceitaCardapioTxt(l.receita, l.cardapios))})</span></td><td class="num-cell">${fmtNum(l.kg,3)} ${escapeHtml(l.unidade)}</td><td>${escapeHtml(fmtData(data))}</td><td class="num-cell">${fmtMoney(l.custo)}</td><td>${pcpAjusteGeralCelHtml(l, dia)}</td></tr>`).join("") : `<tr><td colspan="5" class="footnote">Nada a cortar neste dia.</td></tr>`}
     </tbody></table></div>
     <p class="footnote" style="margin:0 14px 10px;">O ajuste de produção soma ou subtrai kg direto nesse corte×receita do dia — use pra diferença que não é de um cliente específico (perda no corte, sobra, etc). A "Quantidade" já mostra o total com o ajuste aplicado.</p>
     <div class="panel-body" style="padding-top:0;">${pcpAcgAvulsosDiaHtml(dia, semana, unidadeFiltro)}${pcpAcgAjustesClienteHtml(porCliente, dia)}</div>
@@ -18214,8 +18271,8 @@ function pcpAcgPreparoDiaPrintHtml(diaInfo, semana, unidadeLabel){
   const { dia, data, linhas, custoDia, pessoasTot } = diaInfo;
   return `<h1>AÇOUGUE — Para servir em ${escapeHtml(DIA_LABEL[dia]||dia)} ${escapeHtml(fmtData(data))}</h1>
     <div style="font-size:12px; color:#666; margin-bottom:14px;">${escapeHtml(unidadeLabel)} · ${escapeHtml(rotuloSemana(semana))} · Pessoas atendidas: <strong>${fmtNum(pessoasTot||0,0)}</strong> · Custo do dia: <strong>${fmtMoney(custoDia)}</strong></div>
-    <table style="width:100%; border-collapse:collapse; font-size:13px;"><thead><tr><th style="text-align:left; padding-bottom:4px;">Corte (Receita)</th><th style="text-align:right; padding-bottom:4px;">Quantidade</th><th style="text-align:left; padding-bottom:4px;">Data de utilização</th><th style="text-align:right; padding-bottom:4px;">Custo total</th></tr></thead><tbody>
-    ${linhas.length ? linhas.map(l => `<tr><td style="padding:4px 0; border-top:1px solid #ddd;">${escapeHtml(l.corte)} (${escapeHtml(l.receita)})</td><td style="padding:4px 0; border-top:1px solid #ddd; text-align:right;">${fmtNum(l.kg,3)} ${escapeHtml(l.unidade)}</td><td style="padding:4px 0; border-top:1px solid #ddd;">${escapeHtml(fmtData(data))}</td><td style="padding:4px 0; border-top:1px solid #ddd; text-align:right; font-weight:600;">${fmtMoney(l.custo)}</td></tr>`).join("") : `<tr><td colspan="4">Nada a cortar neste dia.</td></tr>`}
+    <table style="width:100%; border-collapse:collapse; font-size:13px;"><thead><tr><th style="text-align:left; padding-bottom:4px;">Corte (Receita — Cardápio)</th><th style="text-align:right; padding-bottom:4px;">Quantidade</th><th style="text-align:left; padding-bottom:4px;">Data de utilização</th><th style="text-align:right; padding-bottom:4px;">Custo total</th></tr></thead><tbody>
+    ${linhas.length ? linhas.map(l => `<tr><td style="padding:4px 0; border-top:1px solid #ddd;">${escapeHtml(l.corte)} (${escapeHtml(pcpAcgReceitaCardapioTxt(l.receita, l.cardapios))})</td><td style="padding:4px 0; border-top:1px solid #ddd; text-align:right;">${fmtNum(l.kg,3)} ${escapeHtml(l.unidade)}</td><td style="padding:4px 0; border-top:1px solid #ddd;">${escapeHtml(fmtData(data))}</td><td style="padding:4px 0; border-top:1px solid #ddd; text-align:right; font-weight:600;">${fmtMoney(l.custo)}</td></tr>`).join("") : `<tr><td colspan="4">Nada a cortar neste dia.</td></tr>`}
     </tbody></table>
     <div style="margin-top:24px; font-size:11px; color:#666; display:flex; justify-content:space-between;"><span>Separado por: ____________________ &nbsp; Entregue por: ____________________</span><span>Impresso em ${fmtDataCompleta(new Date())}</span></div>`;
 }
@@ -18373,6 +18430,14 @@ function pcpAcgFiltrosHtml(diasSelState, contratosMatriz, contratosFilial, idsMa
   return diasPanel + clientesPanel + gerarBtn;
 }
 
+// Texto das receitas de 1 corte no Mapa da semana, cada uma já com o(s) cardápio(s) — Premium/Ultra/
+// Marmita etc — ao lado (01/12/2026, pedido do Marcelo). `receitasMap` é Map(nomeReceita -> Set(cardápio)).
+function pcpAcgReceitasMapTxt(receitasMap){
+  return [...receitasMap.entries()]
+    .sort((a,b) => a[0].localeCompare(b[0],'pt-BR'))
+    .map(([nome, cards]) => pcpAcgReceitaCardapioTxt(nome, [...cards].sort((a,b)=>a.localeCompare(b,'pt-BR'))))
+    .join(" · ");
+}
 // Mapa da semana: visão panorâmica dos 7 dias (kg por corte por dia de produção + o dia em que o açougue
 // de fato corta pra cobrir cada um) — complementa o Mapa de carnes acima, que só olha a cobertura do dia
 // selecionado. Lida e portada de um protótipo mais avançado do Ficha Viva (13/10/2026).
@@ -18383,7 +18448,7 @@ function pcpMapaSemanaHtml(mapaSemana, unidadeLabel){
     <div class="panel-head"><h3>Mapa da semana</h3><button class="btn small primary" id="pcp-mapa-sem-imprimir" style="margin-left:auto;">Imprimir semana</button></div>
     <div class="panel-body"><div class="table-wrap"><table><thead><tr><th>Corte</th>${cab}<th style="text-align:right;">Total</th></tr></thead><tbody>
       <tr style="background:var(--panel-soft,#f7f7f7);"><td class="name-cell"><em>Pessoas atendidas</em></td>${(mapaSemana.pessoasPorDia||[]).map(q => `<td class="num-cell">${q ? fmtNum(q,0) : "—"}</td>`).join("")}<td class="num-cell">—</td></tr>
-      ${mapaSemana.cortes.map(c => `<tr><td class="name-cell">${escapeHtml(c.nome)}${c.receitas.size ? `<div class="footnote" style="margin-top:2px;">${escapeHtml([...c.receitas].sort((a,b)=>a.localeCompare(b,'pt-BR')).join(", "))}</div>` : ""}</td>${c.porDia.map(q => `<td class="num-cell">${q ? fmtNum(q,2) : "—"}</td>`).join("")}<td class="num-cell"><strong>${fmtNum(c.total,2)} ${escapeHtml(c.unidade)}</strong></td></tr>`).join("")}
+      ${mapaSemana.cortes.map(c => `<tr><td class="name-cell">${escapeHtml(c.nome)}${c.receitas.size ? `<div class="footnote" style="margin-top:2px;">${escapeHtml(pcpAcgReceitasMapTxt(c.receitas))}</div>` : ""}</td>${c.porDia.map(q => `<td class="num-cell">${q ? fmtNum(q,2) : "—"}</td>`).join("")}<td class="num-cell"><strong>${fmtNum(c.total,2)} ${escapeHtml(c.unidade)}</strong></td></tr>`).join("")}
     </tbody></table></div>
     </div>
   </div>`;
@@ -18391,7 +18456,7 @@ function pcpMapaSemanaHtml(mapaSemana, unidadeLabel){
 function pcpImprimirMapaSemana(mapaSemana, semana, unidadeLabel){
   const cab = mapaSemana.porDia.map(pd => `<th style="text-align:right; padding-bottom:2px;">${DIA_LABEL[pd.dia].slice(0,3)}<br><span style="font-weight:400; font-size:10px; color:#666;">prep. ${DIA_LABEL[pd.prep].slice(0,3)}</span></th>`).join("");
   const linhaPessoas = `<tr><td style="padding:4px 0; border-top:1px solid #ddd; font-style:italic;">Pessoas atendidas</td>${(mapaSemana.pessoasPorDia||[]).map(q => `<td style="padding:4px 0; border-top:1px solid #ddd; text-align:right;">${q ? fmtNum(q,0) : "—"}</td>`).join("")}<td style="padding:4px 0; border-top:1px solid #ddd;"></td></tr>`;
-  const linhas = linhaPessoas + mapaSemana.cortes.map(c => `<tr><td style="padding:4px 0; border-top:1px solid #ddd;">${escapeHtml(c.nome)}${c.receitas.size ? `<div style="font-size:10px; color:#666; margin-top:1px;">${escapeHtml([...c.receitas].sort((a,b)=>a.localeCompare(b,'pt-BR')).join(", "))}</div>` : ""}</td>${c.porDia.map(q => `<td style="padding:4px 0; border-top:1px solid #ddd; text-align:right;">${q ? fmtNum(q,2) : "—"}</td>`).join("")}<td style="padding:4px 0; border-top:1px solid #ddd; text-align:right; font-weight:600;">${fmtNum(c.total,2)}</td></tr>`).join("");
+  const linhas = linhaPessoas + mapaSemana.cortes.map(c => `<tr><td style="padding:4px 0; border-top:1px solid #ddd;">${escapeHtml(c.nome)}${c.receitas.size ? `<div style="font-size:10px; color:#666; margin-top:1px;">${escapeHtml(pcpAcgReceitasMapTxt(c.receitas))}</div>` : ""}</td>${c.porDia.map(q => `<td style="padding:4px 0; border-top:1px solid #ddd; text-align:right;">${q ? fmtNum(q,2) : "—"}</td>`).join("")}<td style="padding:4px 0; border-top:1px solid #ddd; text-align:right; font-weight:600;">${fmtNum(c.total,2)}</td></tr>`).join("");
   const w = window.open("", "_blank");
   if(!w){ showAlert("O navegador bloqueou a janela de impressão. Permita pop-ups para imprimir."); return; }
   w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Mapa da semana — Açougue</title>
