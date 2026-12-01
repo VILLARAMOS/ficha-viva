@@ -20731,7 +20731,7 @@ function pcpRbProteinasHtml(res){
     const valorAtual = l.ajuste ? Number(l.ajuste.valor_efetivo) : null;
     const valorInput = valorAtual === null ? "" : valorAtual;
     const pecasAtual = l.ajuste?.observacao || "";
-    return `<tr data-rb-prot-contrato="${g.id}" data-rb-prot-ficha="${l.fichaId}" data-rb-prot-servico="${l.servico}" data-rb-prot-dia="${res.dia}">
+    return `<tr data-rb-prot-contrato="${g.id}" data-rb-prot-ficha="${l.fichaId}" data-rb-prot-servico="${l.servico}" data-rb-prot-dia="${res.dia}" data-rb-prot-calculado="${l.qtdCalculada}">
       <td class="name-cell">${escapeHtml(l.nomeReceita)}</td>
       <td>${PCP_TURNOS.find(t => t.id === l.servico).nome}</td>
       <td class="num-cell">${calcTxt}</td>
@@ -20888,7 +20888,7 @@ function pcpSubstituicoesHtml(resPorDia, unidadeFiltro){
   return diasPanel + clientesPanel + gerenciar + banner +
     `<div class="panel" style="margin-bottom:14px;"><div class="panel-body">${blocos}</div></div>
     <div class="panel" style="margin-bottom:14px;"><div class="panel-body" style="display:flex; align-items:center; justify-content:flex-end; gap:12px; flex-wrap:wrap;">
-      <button type="button" class="btn small primary" id="pcp-subst-salvar" data-subst-salvar="1">Salvar substituições</button>
+      <button type="button" class="btn small primary" id="pcp-subst-salvar" data-subst-salvar="1">Salvar alterações (substituições e proteínas RB)</button>
     </div></div>` +
     resumoHtml + composicoesHtml;
 }
@@ -21088,14 +21088,24 @@ function pcpSubstituicoesBind(content, semana, unidadeFiltro, resPorDia){
         const pecas = (pecasInp?.value || "").trim();
         const ct = contratos.get(contratoId);
         if(!ct || !ct.unidade){ showAlert("Não achei a unidade do contrato do RB Bragantino — a quantidade de proteína não foi salva."); continue; }
-        if(raw === ""){
-          // campo de kg limpo = volta a usar o calculado (mesma regra de "Ajustes do dia": limpar remove o
-          // ajuste) — junto some a anotação de peças, já que ela mora na mesma linha de pcp_ajustes.
+        if(raw === "" && pecas === ""){
+          // os dois em branco = volta a usar o calculado, sem anotação nenhuma (mesma regra de "Ajustes do
+          // dia": limpar remove o ajuste).
           const existenteAj = pcpBuscarAjuste(diaCel, contratoId, fichaId, servico);
           if(existenteAj) await pcpRemoverAjuste(existenteAj.id);
         } else {
-          const valor = parseFloat(raw.replace(",", "."));
-          if(!(valor >= 0)){ showAlert("Quantidade de proteína do RB Bragantino precisa ser maior ou igual a zero — esse campo não foi salvo."); continue; }
+          let valor;
+          if(raw === ""){
+            // 01/12/2026, achado do Marcelo: só preencher "Peças" e deixar o kg em branco (confiando no
+            // calculado) fazia o ajuste inteiro ser APAGADO ao salvar (raw==="" caía direto no branch de
+            // "limpar"), levando a anotação de peças junto — por isso sumia da impressão. Agora, nesse caso,
+            // grava o ajuste com o próprio valor calculado (sem mudar o peso de verdade, é o mesmo número
+            // que já seria usado), só pra conseguir pendurar a anotação de peças nele.
+            valor = Number(tr.dataset.rbProtCalculado);
+          } else {
+            valor = parseFloat(raw.replace(",", "."));
+            if(!(valor >= 0)){ showAlert("Quantidade de proteína do RB Bragantino precisa ser maior ou igual a zero — esse campo não foi salvo."); continue; }
+          }
           // peças (01/12/2026) é texto livre, só observação — não entra em nenhuma conta, só acompanha o
           // kg em pcp_ajustes.observacao pra sair junto na impressão.
           await pcpSalvarAjuste(semana, diaCel, ct.unidade, contratoId, fichaId, servico, valor, PCP_RB_PROTEINA_MOTIVO, pecas);
