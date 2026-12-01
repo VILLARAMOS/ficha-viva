@@ -19821,6 +19821,13 @@ let cafePadariaDataCarregada = null;
 // comportamento de sempre da caixa seq=0 antes do primeiro save) — só existe em memória, some ao recarregar
 // a página; assim que a 1ª gravação dessa caixa acontecer (pcpCafeSalvarPedidoDia), sai daqui.
 let cafePadariaExtrasAbertos = new Set(); // "contrato_id__seq"
+// 01/12/2026, pedido do Marcelo: permitir várias TABELAS do mesmo cliente no mesmo dia, cada uma escopada a
+// um período (ex.: Aubicon com 1 tabela de café da manhã e outra, independente, de café da tarde logo
+// abaixo) — diferente do "Pedido extra" de sempre (caixa sem período definido, só liberada depois da
+// anterior já confirmada). Guarda o período escolhido pra uma caixa aberta na tela mas ainda sem nenhum save
+// — assim que a 1ª gravação dessa caixa acontecer, o período vai junto no patch (ver pcpCafeSalvarPedidoDia)
+// e passa a vir do cafePadariaPedidoDiaCache; aí sai daqui (mesmo ciclo de vida de cafePadariaExtrasAbertos).
+let cafePadariaExtrasPeriodo = new Map(); // "contrato_id__seq" -> periodo escolhido (só enquanto não salva)
 function pcpCafeChave(contratoId, seq){ return `${contratoId}__${seq || 0}`; }
 // todas as seq de um cliente no dia carregado: sempre inclui a 0 (pedido normal), mais qualquer extra já
 // salva no banco ou aberta localmente ainda sem save.
@@ -19829,6 +19836,46 @@ function pcpCafeSeqsCliente(contratoId){
   const doCache = [...cafePadariaPedidoDiaCache.keys()].filter(k => k.startsWith(prefixo)).map(k => parseInt(k.slice(prefixo.length), 10));
   const abertos = [...cafePadariaExtrasAbertos].filter(k => k.startsWith(prefixo)).map(k => parseInt(k.slice(prefixo.length), 10));
   return [...new Set([0, ...doCache, ...abertos])].sort((a,b) => a - b);
+}
+// período de uma caixa específica (null = caixa catch-all, sem recorte — comportamento de sempre).
+function pcpCafeBoxPeriodo(contratoId, seq){
+  const chave = pcpCafeChave(contratoId, seq);
+  const row = cafePadariaPedidoDiaCache.get(chave);
+  if(row && row.periodo) return row.periodo;
+  return cafePadariaExtrasPeriodo.get(chave) || null;
+}
+// períodos já "reservados" por alguma caixa dedicada do cliente no dia (salva ou só aberta na tela ainda) —
+// a caixa catch-all (período null) nunca entra aqui; ela é quem cobre o que sobra (ver pcpCafeItensDoBox).
+function pcpCafePeriodosDedicados(contratoId){
+  const set = new Set();
+  pcpCafeSeqsCliente(contratoId).forEach(seq => { const p = pcpCafeBoxPeriodo(contratoId, seq); if(p) set.add(p); });
+  return set;
+}
+// itens que aparecem numa caixa específica: caixa dedicada mostra só os itens do seu próprio período; caixa
+// catch-all mostra os itens cujo período NÃO tem nenhuma caixa dedicada — evita duplicar o mesmo item em 2
+// caixas ao mesmo tempo (double count no texto de WhatsApp, no pedido de compra e no retrato de confirmação).
+function pcpCafeItensDoBox(contratoId, seq){
+  const todos = (cafePadariaItens.get(contratoId) || []).slice().sort((a,b) => a.ordem - b.ordem);
+  const periodoBox = pcpCafeBoxPeriodo(contratoId, seq);
+  if(periodoBox) return todos.filter(it => (it.periodo || "manha") === periodoBox);
+  const dedicados = pcpCafePeriodosDedicados(contratoId);
+  return todos.filter(it => !dedicados.has(it.periodo || "manha"));
+}
+// soma, por item, o valor efetivo de TODAS as caixas do cliente no dia — cada caixa só contribui com os itens
+// que ela cobre (pcpCafeItensDoBox acima), então nenhum item é contado 2x mesmo com caixa catch-all e caixa
+// dedicada coexistindo. `soConfirmadas` restringe às caixas já confirmadas (usado no pedido de compra real).
+function pcpCafeTotaisPorItem(contratoId, ymd, soConfirmadas){
+  const totais = new Map(); // item_id -> valor somado
+  pcpCafeSeqsCliente(contratoId).forEach(seq => {
+    const pedidoRow = cafePadariaPedidoDiaCache.get(pcpCafeChave(contratoId, seq)) || null;
+    if(soConfirmadas && !(pedidoRow && pedidoRow.confirmado)) return;
+    pcpCafeItensDoBox(contratoId, seq).forEach(it => {
+      const ef = pcpCafeValorEfetivo(it, ymd, pedidoRow, pedidoRow ? pedidoRow.hospedes_previstos : null);
+      if(ef.valor === null || ef.valor === undefined) return;
+      totais.set(it.id, (totais.get(it.id) || 0) + ef.valor);
+    });
+  });
+  return totais;
 }
 async function pcpCarregarCafePadaria(ymd){
   if(cafePadariaDataCarregada === ymd) return;
@@ -19843,6 +19890,7 @@ async function pcpCarregarCafePadaria(ymd){
   cafePadariaItens = porCliente;
   cafePadariaPedidoDiaCache = new Map((pedidosRes.data || []).map(r => [pcpCafeChave(r.contrato_id, r.seq), r]));
   cafePadariaExtrasAbertos = new Set();
+  cafePadariaExtrasPeriodo = new Map();
   cafePadariaDataCarregada = ymd;
 }
 function pcpCafeFornecedores(){
@@ -19894,8 +19942,12 @@ function pcpCafeValorEfetivo(item, ymd, pedidoRow, hospedes){
 // completo e definitivo: produto, quantidade e preço unitário (resolvidos no momento da confirmação,
 // não recalculados depois), pra cada item ativo do cliente, mesmo os que bateram com o padrão. Esse
 // retrato nunca muda sozinho depois — só se o dia for reaberto e confirmado de novo manualmente.
-function pcpCafeRetratoConfirmacao(contratoId, ymd, overridesAntes, hospedesEfetivo){
-  const itensCliente = cafePadariaItens.get(contratoId) || [];
+// 01/12/2026: itensCliente passou a vir de pcpCafeItensDoBox(contratoId, seq) em vez de TODOS os itens do
+// cliente — com tabelas separadas por período (ver nota grande em cafePadariaExtrasPeriodo), cada caixa só
+// pode gravar retrato dos itens que ela mesma cobre, senão uma caixa catch-all + uma caixa dedicada de tarde
+// confirmadas no mesmo dia duplicariam os itens de tarde no fechamento mensal.
+function pcpCafeRetratoConfirmacao(contratoId, ymd, overridesAntes, hospedesEfetivo, seq){
+  const itensCliente = pcpCafeItensDoBox(contratoId, seq);
   return itensCliente.map(item => {
     const ef = pcpCafeValorEfetivo(item, ymd, {itens: overridesAntes}, hospedesEfetivo);
     const precoUnitario = item.insumo_id
@@ -19914,11 +19966,16 @@ async function pcpCafeSalvarPedidoDia(contratoId, ymd, patch, seq=0){
   const atual = cafePadariaPedidoDiaCache.get(chave) || {};
   const hospedesEfetivo = patch.hospedes_previstos !== undefined ? patch.hospedes_previstos : (atual.hospedes_previstos ?? null);
   const itensPatch = patch.itens !== undefined ? patch.itens : (atual.itens || []);
+  // 01/12/2026: período da caixa — se não vier no patch, usa o que já está salvo, senão o que foi escolhido
+  // localmente ao abrir a tabela (cafePadariaExtrasPeriodo) ainda sem nenhum save — 1ª gravação da caixa já
+  // fixa o período dela no banco (ver nota grande em cafePadariaExtrasPeriodo).
+  const periodoEfetivo = patch.periodo !== undefined ? patch.periodo : (atual.periodo ?? (cafePadariaExtrasPeriodo.get(chave) || null));
   const itensFinal = (patch.confirmado === true)
-    ? pcpCafeRetratoConfirmacao(contratoId, ymd, itensPatch, hospedesEfetivo)
+    ? pcpCafeRetratoConfirmacao(contratoId, ymd, itensPatch, hospedesEfetivo, seq)
     : itensPatch;
   const row = {
     contrato_id: contratoId, data: ymd, seq,
+    periodo: periodoEfetivo,
     hospedes_previstos: hospedesEfetivo,
     itens: itensFinal,
     confirmado: patch.confirmado !== undefined ? patch.confirmado : !!atual.confirmado,
@@ -19930,6 +19987,7 @@ async function pcpCafeSalvarPedidoDia(contratoId, ymd, patch, seq=0){
   if(error){ showAlert("Erro ao salvar pedido de café/padaria: " + error.message); return false; }
   cafePadariaPedidoDiaCache.set(chave, data);
   cafePadariaExtrasAbertos.delete(chave); // virou linha real no banco — não precisa mais do estado "aberta localmente"
+  cafePadariaExtrasPeriodo.delete(chave); // idem — o período agora vem do banco (data.periodo)
   return true;
 }
 async function pcpCafeSalvarValorItem(contratoId, itemId, valorStr, ymd, seq=0){
@@ -20012,7 +20070,10 @@ function pcpCafeHtml(unidadeFiltro, ymd, diaLabel, clienteFiltro){
   const cardCliente = (cli, seq, ultimaDaLista) => {
     const chave = pcpCafeChave(cli.id, seq);
     const pedidoRow = cafePadariaPedidoDiaCache.get(chave) || null;
-    const itens = (cafePadariaItens.get(cli.id) || []).slice().sort((a,b) => a.ordem - b.ordem);
+    // 01/12/2026: itens vem de pcpCafeItensDoBox (já filtrado pelo período da caixa, se houver) em vez de
+    // sempre todos os itens do cliente — ver nota grande em cafePadariaExtrasPeriodo.
+    const periodoBox = pcpCafeBoxPeriodo(cli.id, seq);
+    const itens = pcpCafeItensDoBox(cli.id, seq);
     const temPerCapita = itens.some(i => i.grupo === "per_capita");
     const fiCliente = pcpCafeFornecedorClienteInfo(cli.id);
     const fornecedorIdPadrao = fiCliente.fornecedorId || (fornecedoresPad[0] ? fornecedoresPad[0].id : "");
@@ -20043,31 +20104,56 @@ function pcpCafeHtml(unidadeFiltro, ymd, diaLabel, clienteFiltro){
       .join("");
     const tabelaProdutos = itens.length ? tabelasPorPeriodo : `<p class="footnote" style="margin:0;">Nenhum produto cadastrado ainda — use "+ Produto" abaixo.</p>`;
     // o botão "+ Pedido extra" só aparece na última caixa da lista do cliente, e só depois dela já estar
-    // confirmada — é o cenário do Marcelo: dia fechado + cliente pede algo a mais depois.
+    // confirmada — é o cenário do Marcelo: dia fechado + cliente pede algo a mais depois. NÃO tem período
+    // definido (fica catch-all, igual sempre foi).
     const nadaSalvoAinda = !pedidoRow && cafePadariaExtrasAbertos.has(chave);
     const botaoExtra = (ultimaDaLista && pedidoRow && pedidoRow.confirmado)
       ? `<button type="button" class="btn small ghost" data-cafe-extra="${cli.id}" data-cafe-prox-seq="${seq+1}" title="Abrir uma caixa nova pra este cliente, sem mexer no pedido já confirmado">+ Pedido extra</button>` : "";
     const botaoCancelarExtra = (ehExtra && nadaSalvoAinda)
-      ? `<button type="button" class="btn small ghost" data-cafe-cancelar-extra="${cli.id}" data-cafe-seq="${seq}" title="Fechar esta caixa extra (nada foi salvo nela ainda)">Cancelar caixa extra</button>` : "";
+      ? `<button type="button" class="btn small ghost" data-cafe-cancelar-extra="${cli.id}" data-cafe-seq="${seq}" title="Fechar esta tabela (nada foi salvo nela ainda)">Cancelar esta tabela</button>` : "";
+    // 01/12/2026, pedido do Marcelo: "várias tabelas do mesmo cliente, mudando o turno" — ex.: Aubicon com
+    // 1 tabela de café da manhã e outra, logo abaixo, de café da tarde. Diferente do "+ Pedido extra" acima:
+    // (1) fica disponível sempre, sem depender da caixa anterior estar confirmada — manhã e tarde são 2
+    // pedidos de horários diferentes do mesmo dia, não um "esqueci algo depois do fechamento"; (2) a caixa
+    // nasce com um período fixo (manhã/tarde/noite), então só mostra os itens daquele período e tem
+    // confirmação + hóspedes previstos próprios, independentes da(s) outra(s) tabela(s) do cliente.
+    const periodosDedicados = pcpCafePeriodosDedicados(cli.id);
+    const periodosDisponiveis = CAFE_PERIODOS.filter(p => !periodosDedicados.has(p));
+    const proxSeq = pcpCafeSeqsCliente(cli.id).slice(-1)[0] + 1;
+    const botoesNovaTabela = (ultimaDaLista && periodosDisponiveis.length)
+      ? periodosDisponiveis.map(p => `<button type="button" class="btn small ghost" data-cafe-nova-tabela="${cli.id}" data-cafe-periodo="${p}" data-cafe-prox-seq="${proxSeq}" title="Cria uma tabela própria deste cliente só pra ${escapeHtml(CAFE_PERIODO_LABEL[p].toLowerCase())} — confirmação e hóspedes previstos independentes das outras tabelas dele">+ Tabela: ${escapeHtml(CAFE_PERIODO_LABEL[p])}</button>`).join("")
+      : "";
+    const rotuloCaixa = periodoBox ? ` <span class="chip warn" style="font-weight:400;">${escapeHtml(CAFE_PERIODO_LABEL[periodoBox])}</span>`
+      : (ehExtra ? ` <span class="chip warn" style="font-weight:400;">Pedido extra ${seq}</span>` : "");
+    const avisoCaixa = periodoBox
+      ? `<div class="footnote" style="margin:0 0 10px;">Tabela de ${escapeHtml(CAFE_PERIODO_LABEL[periodoBox].toLowerCase())} deste cliente — confirmação e hóspedes previstos próprios, independentes das outras tabelas dele.</div>`
+      : (ehExtra ? `<div class="footnote" style="margin:0 0 10px;">Pedido extra do mesmo cliente neste dia — o pedido original (acima) continua confirmado e intacto.</div>` : "");
+    const labelHospedes = periodoBox ? `Hóspedes previstos — ${escapeHtml(CAFE_PERIODO_LABEL[periodoBox])} (${escapeHtml(diaLabel)})` : `Hóspedes previstos (${escapeHtml(diaLabel)})`;
+    const labelConfirmar = pedidoRow && pedidoRow.confirmado ? "✓ Confirmado — reabrir"
+      : periodoBox ? `Confirmar — ${CAFE_PERIODO_LABEL[periodoBox]}`
+      : (ehExtra ? "Confirmar pedido extra" : "Confirmar pedido do dia");
+    // "+ Produto" fica escondido só na caixa extra genérica (sem período) — numa tabela dedicada por período
+    // faz sentido continuar cadastrando produto novo direto dali (já nasce com o período certo marcado).
+    const mostrarAddProduto = !ehExtra || periodoBox;
     return `<div class="panel cafe-card">
-      <div class="panel-head"><h3 style="font-size:14px;">${escapeHtml(cli.nome_cliente)} <span class="chip neutral" style="font-weight:400;">${escapeHtml(diaLabel)} · ${fmtDataYMD(ymd).slice(0,5)}</span>${ehExtra ? ` <span class="chip warn" style="font-weight:400;">Pedido extra ${seq}</span>` : ""}</h3>
+      <div class="panel-head"><h3 style="font-size:14px;">${escapeHtml(cli.nome_cliente)} <span class="chip neutral" style="font-weight:400;">${escapeHtml(diaLabel)} · ${fmtDataYMD(ymd).slice(0,5)}</span>${rotuloCaixa}</h3>
         ${ehExtra ? "" : `<button type="button" class="btn small ghost" data-cafe-excluir-cliente="${cli.id}">Remover cliente</button>`}</div>
       <div class="panel-body" style="padding:10px 14px;">
-        ${ehExtra ? `<div class="footnote" style="margin:0 0 10px;">Pedido extra do mesmo cliente neste dia — o pedido original (acima) continua confirmado e intacto.</div>` : ""}
+        ${avisoCaixa}
         <div style="display:flex; gap:14px; flex-wrap:wrap; margin-bottom:10px;">
           ${ehExtra ? "" : `<div class="field" style="max-width:170px; margin:0;"><label style="font-size:11px;">Padaria que atende</label>
             <select class="cafe-fornecedor-cliente select-like-semana" data-cafe-fornecedor-cliente="${cli.id}">${fornecedoresPad.map(f => `<option value="${f.id}" ${f.id === fiCliente.fornecedorId ? "selected" : ""}>${escapeHtml(f.nome)}</option>`).join("")}</select>
             ${fiCliente.misto ? `<div class="footnote" style="color:var(--critical); margin:2px 0 0;">produtos deste cliente estão com padarias diferentes entre si — escolher aqui unifica todos</div>` : ""}
           </div>`}
-          ${temPerCapita ? `<div class="field" style="max-width:240px; margin:0;"><label style="font-size:11px;">Hóspedes previstos (${escapeHtml(diaLabel)})</label><input type="number" min="0" step="1" class="cafe-hospedes" data-cafe-hosp="${cli.id}" data-cafe-seq="${seq}" value="${pedidoRow && pedidoRow.hospedes_previstos != null ? pedidoRow.hospedes_previstos : ""}" placeholder="informar à tarde"></div>` : ""}
+          ${temPerCapita ? `<div class="field" style="max-width:240px; margin:0;"><label style="font-size:11px;">${labelHospedes}</label><input type="number" min="0" step="1" class="cafe-hospedes" data-cafe-hosp="${cli.id}" data-cafe-seq="${seq}" value="${pedidoRow && pedidoRow.hospedes_previstos != null ? pedidoRow.hospedes_previstos : ""}" placeholder="informar à tarde"></div>` : ""}
           ${ehExtra ? "" : `<div class="field" style="max-width:160px; margin:0;"><label style="font-size:11px;">Horário de entrega</label><input type="text" class="cafe-horario" data-cafe-horario="${cli.id}" value="${escapeHtml(contratos.get(cli.id)?.cafe_horario_entrega || "")}" placeholder="ex.: 7h00"></div>`}
         </div>
         ${tabelaProdutos}
         <div style="display:flex; gap:8px; align-items:center; margin-top:10px; flex-wrap:wrap;">
-          ${ehExtra ? "" : `<button type="button" class="btn small ghost" data-cafe-add-produto="${cli.id}" data-cafe-fornecedor-padrao="${fornecedorIdPadrao}">+ Produto</button>`}
-          <button type="button" class="btn small ${pedidoRow && pedidoRow.confirmado ? "" : "primary"}" data-cafe-confirmar="${cli.id}" data-cafe-seq="${seq}">${pedidoRow && pedidoRow.confirmado ? "✓ Confirmado — reabrir" : (ehExtra ? "Confirmar pedido extra" : "Confirmar pedido do dia")}</button>
+          ${mostrarAddProduto ? `<button type="button" class="btn small ghost" data-cafe-add-produto="${cli.id}" data-cafe-fornecedor-padrao="${fornecedorIdPadrao}" data-cafe-periodo-padrao="${periodoBox || ""}">+ Produto</button>` : ""}
+          <button type="button" class="btn small ${pedidoRow && pedidoRow.confirmado ? "" : "primary"}" data-cafe-confirmar="${cli.id}" data-cafe-seq="${seq}">${labelConfirmar}</button>
           ${pedidoRow && pedidoRow.confirmado ? `<span class="chip ok">confirmado</span>` : `<span class="chip warn">pendente</span>`}
-          ${botaoExtra}${botaoCancelarExtra}
+          ${botaoExtra}${botaoCancelarExtra}${botoesNovaTabela}
         </div>
       </div>
     </div>`;
@@ -20257,16 +20343,15 @@ function pcpCafeTextoPedido(fornecedorId, ymd, diaLabel){
     // soma a quantidade de todas (inclui a seq 0 mesmo sem linha salva, pra manter o comportamento de
     // sempre: sem linha = usa o padrão). Caixa extra aberta na tela mas ainda sem nada salvo não entra
     // (pcpCafeSeqsCliente já filtra isso fora do cache).
-    const linhasPedidoCliente = pcpCafeSeqsCliente(cli.id).map(seq => cafePadariaPedidoDiaCache.get(pcpCafeChave(cli.id, seq)) || null);
+    // 01/12/2026: soma por pcpCafeTotaisPorItem em vez de somar cru de TODAS as caixas contra TODOS os itens
+    // — com tabelas dedicadas por período (ver nota grande em cafePadariaExtrasPeriodo), cada caixa só conta
+    // os itens que ela cobre, senão um cliente com caixa catch-all + caixa de tarde contaria a tarde 2x.
+    const totaisPorItem = pcpCafeTotaisPorItem(cli.id, ymd);
     // 11/11/2026, pedido do Marcelo ("classificar cada produto por período"): texto pronto pro WhatsApp
     // também sai separado por período (só os períodos com algo a pedir aparecem).
     const linhaProduto = it => {
-      let total = 0, achou = false;
-      linhasPedidoCliente.forEach(pedidoRow => {
-        const ef = pcpCafeValorEfetivo(it, ymd, pedidoRow, pedidoRow ? pedidoRow.hospedes_previstos : null);
-        if(ef.valor !== null && ef.valor !== undefined){ achou = true; total += ef.valor; }
-      });
-      if(!achou || total <= 0) return null;
+      const total = totaisPorItem.get(it.id) || 0;
+      if(total <= 0) return null;
       return `${fmtNum(total,0)} ${it.produto}`;
     };
     const linhas = CAFE_PERIODOS.flatMap(p => {
@@ -20295,12 +20380,11 @@ function pcpCafeMontarPedidosDia(fornecedorId, ymd){
       .filter(row => row && row.confirmado);
     if(!linhasConfirmadas.length){ g.fora.push(c.nome_cliente); return; }
     g.incluidos.push(c.nome_cliente);
+    // 01/12/2026: soma por pcpCafeTotaisPorItem (só caixas confirmadas) — cada caixa conta só os itens que
+    // ela cobre, evitando duplicar item de tarde quando existe caixa catch-all + caixa dedicada de tarde.
+    const totaisPorItem = pcpCafeTotaisPorItem(contratoId, ymd, true);
     itens.forEach(it => {
-      let total = 0;
-      linhasConfirmadas.forEach(pedidoRow => {
-        const ef = pcpCafeValorEfetivo(it, ymd, pedidoRow, pedidoRow.hospedes_previstos);
-        if(ef.valor !== null && ef.valor !== undefined) total += ef.valor;
-      });
+      const total = totaisPorItem.get(it.id) || 0;
       if(total <= 0) return;
       if(it.grupo === "servico" || !it.insumo_id){
         g.servico.push({nome: `${it.produto} — ${c.nome_cliente}`, quantidade: total, preco_unitario: it.valor_unitario || 0});
@@ -20370,7 +20454,10 @@ async function pcpCafeSalvarPedidoDoDiaGlobal(ymd, semana){
     // não confirmou — pedido extra é sempre confirmado manualmente, caixa por caixa, nunca em lote aqui.
     const pedidoRow = cafePadariaPedidoDiaCache.get(pcpCafeChave(cli.id, 0));
     if(pedidoRow && pedidoRow.confirmado) continue; // já confirmado — não reabre sozinho
-    const itens = cafePadariaItens.get(cli.id) || [];
+    // 01/12/2026: itens vem de pcpCafeItensDoBox (só os que a caixa 0 realmente cobre) — se o cliente tiver
+    // uma tabela dedicada de tarde, por exemplo, hóspedes faltando lá não deve travar o botão global, que só
+    // confirma a caixa 0.
+    const itens = pcpCafeItensDoBox(cli.id, 0);
     const semHospedes = itens.some(it => pcpCafeValorEfetivo(it, ymd, pedidoRow, pedidoRow ? pedidoRow.hospedes_previstos : null).origem === "sem_hospedes");
     if(semHospedes){ pulados.push(cli.nome_cliente); continue; }
     await pcpCafeSalvarPedidoDia(cli.id, ymd, {confirmado: true});
@@ -20441,11 +20528,22 @@ function pcpCafeBind(content, unidadeFiltro, ymd, diaLabel, semana){
     cafePadariaExtrasAbertos.add(pcpCafeChave(b.dataset.cafeExtra, parseInt(b.dataset.cafeProxSeq, 10)));
     renderPCP();
   }));
-  content.querySelectorAll("[data-cafe-cancelar-extra]").forEach(b => b.addEventListener("click", () => {
-    cafePadariaExtrasAbertos.delete(pcpCafeChave(b.dataset.cafeCancelarExtra, parseInt(b.dataset.cafeSeq, 10)));
+  // 01/12/2026: "+ Tabela: <período>" — mesmo mecanismo do "+ Pedido extra" acima (caixa nova só em memória
+  // até a 1ª gravação), só que já nasce com um período marcado (cafePadariaExtrasPeriodo) e, diferente do
+  // extra, não depende de nenhuma caixa anterior estar confirmada.
+  content.querySelectorAll("[data-cafe-nova-tabela]").forEach(b => b.addEventListener("click", () => {
+    const chave = pcpCafeChave(b.dataset.cafeNovaTabela, parseInt(b.dataset.cafeProxSeq, 10));
+    cafePadariaExtrasAbertos.add(chave);
+    cafePadariaExtrasPeriodo.set(chave, b.dataset.cafePeriodo);
     renderPCP();
   }));
-  content.querySelectorAll("[data-cafe-add-produto]").forEach(b => b.addEventListener("click", () => pcpCafeAbrirAddProduto(b.dataset.cafeAddProduto, b.dataset.cafeFornecedorPadrao)));
+  content.querySelectorAll("[data-cafe-cancelar-extra]").forEach(b => b.addEventListener("click", () => {
+    const chave = pcpCafeChave(b.dataset.cafeCancelarExtra, parseInt(b.dataset.cafeSeq, 10));
+    cafePadariaExtrasAbertos.delete(chave);
+    cafePadariaExtrasPeriodo.delete(chave);
+    renderPCP();
+  }));
+  content.querySelectorAll("[data-cafe-add-produto]").forEach(b => b.addEventListener("click", () => pcpCafeAbrirAddProduto(b.dataset.cafeAddProduto, b.dataset.cafeFornecedorPadrao, null, b.dataset.cafePeriodoPadrao || null)));
   const addCli = content.querySelector("#cafe-novo-add");
   if(addCli) addCli.addEventListener("click", async () => {
     const contratoId = document.getElementById("cafe-novo-cliente").value;
@@ -20505,7 +20603,10 @@ function pcpCafeBind(content, unidadeFiltro, ymd, diaLabel, semana){
   }
 }
 // itemExistente presente = edição (inclui mudar a padaria do item e o padrão semanal); ausente = novo produto.
-function pcpCafeAbrirAddProduto(contratoId, fornecedorIdPadrao, itemExistente){
+// periodoPadrao (01/12/2026): quando "+ Produto" é clicado de dentro de uma tabela já dedicada a um período
+// (ver pcpCafeItensDoBox/periodoBox), o select já nasce marcado naquele período — menos 1 clique pra quem já
+// está lançando a tabela de tarde, por exemplo.
+function pcpCafeAbrirAddProduto(contratoId, fornecedorIdPadrao, itemExistente, periodoPadrao){
   const root = document.getElementById("modal-root");
   const fornecedoresPad = pcpCafeFornecedores();
   const it = itemExistente || null;
@@ -20516,7 +20617,7 @@ function pcpCafeAbrirAddProduto(contratoId, fornecedorIdPadrao, itemExistente){
     <div class="modal-body">
       <div class="field"><label>Produto</label><input type="text" id="cafe-add-produto" list="cafe-produtos-dl" placeholder="ex.: Pão francês" value="${escapeHtml(it ? it.produto : "")}"></div>
       <div class="field"><label>Padaria</label><select id="cafe-add-fornecedor">${fornecedoresPad.map(f => `<option value="${f.id}" ${f.id === (it ? it.fornecedor_id : fornecedorIdPadrao) ? "selected" : ""}>${escapeHtml(f.nome)}</option>`).join("")}</select></div>
-      <div class="field"><label>Período do dia</label><select id="cafe-add-periodo">${CAFE_PERIODOS.map(p => `<option value="${p}" ${(it ? (it.periodo||"manha") : "manha")===p?"selected":""}>${escapeHtml(CAFE_PERIODO_LABEL[p])}</option>`).join("")}</select></div>
+      <div class="field"><label>Período do dia</label><select id="cafe-add-periodo">${CAFE_PERIODOS.map(p => `<option value="${p}" ${(it ? (it.periodo||"manha") : (periodoPadrao || "manha"))===p?"selected":""}>${escapeHtml(CAFE_PERIODO_LABEL[p])}</option>`).join("")}</select></div>
       <div class="field"><label>Como o valor do dia é definido</label><select id="cafe-add-grupo">
         <option value="variavel" ${it && it.grupo==="variavel"?"selected":""}>Variável (padrão + exceção do dia)</option>
         <option value="fixo" ${it && it.grupo==="fixo"?"selected":""}>Fixo (qualquer diferença pede confirmação)</option>
