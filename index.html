@@ -19825,6 +19825,13 @@ let cafePadariaExtrasAbertos = new Set(); // "contrato_id__seq"
 // — assim que a 1ª gravação dessa caixa acontecer, o período vai junto no patch (ver pcpCafeSalvarPedidoDia)
 // e passa a vir do cafePadariaPedidoDiaCache; aí sai daqui (mesmo ciclo de vida de cafePadariaExtrasAbertos).
 let cafePadariaExtrasPeriodo = new Map(); // "contrato_id__seq" -> periodo escolhido (só enquanto não salva)
+// 01/12/2026, pedido do Marcelo: "Horário de entrega" (e "Padaria que atende") faltavam nas tabelas
+// dedicadas por período (Tarde/Noite/manhã extra) — só existiam no card principal (contratos.
+// cafe_horario_entrega, por RPC pcp_definir_cafe_horario). Diferente do card principal (1 valor por
+// cliente, pra sempre), aqui é 1 valor por cliente×período — standing, não por dia (não é recriado toda
+// vez que a tabela daquele período é reaberta). Tabela nova: cafe_padaria_horario_periodo(contrato_id,
+// periodo, horario_entrega) — cache separado, não mexe em contratos.cafe_horario_entrega.
+let cafePadariaHorariosPeriodo = new Map(); // "contrato_id__periodo" -> horario_entrega (string) ou null
 function pcpCafeChave(contratoId, seq){ return `${contratoId}__${seq || 0}`; }
 // todas as seq de um cliente no dia carregado: sempre inclui a 0 (pedido normal), mais qualquer extra já
 // salva no banco ou aberta localmente ainda sem save.
@@ -19876,16 +19883,19 @@ function pcpCafeTotaisPorItem(contratoId, ymd, soConfirmadas){
 }
 async function pcpCarregarCafePadaria(ymd){
   if(cafePadariaDataCarregada === ymd) return;
-  const [itensRes, pedidosRes] = await Promise.all([
+  const [itensRes, pedidosRes, horariosRes] = await Promise.all([
     sb.from('cafe_padaria_itens').select('*').eq('ativo', true).order('ordem'),
-    sb.from('cafe_padaria_pedido_dia').select('*').eq('data', ymd)
+    sb.from('cafe_padaria_pedido_dia').select('*').eq('data', ymd),
+    sb.from('cafe_padaria_horario_periodo').select('*')
   ]);
   if(itensRes.error){ showAlert("Erro ao carregar café/padaria: " + itensRes.error.message); return; }
   if(pedidosRes.error){ showAlert("Erro ao carregar pedido do dia de café/padaria: " + pedidosRes.error.message); return; }
+  if(horariosRes.error){ showAlert("Erro ao carregar horários por período de café/padaria: " + horariosRes.error.message); return; }
   const porCliente = new Map();
   (itensRes.data || []).forEach(row => { const a = porCliente.get(row.contrato_id) || []; a.push(row); porCliente.set(row.contrato_id, a); });
   cafePadariaItens = porCliente;
   cafePadariaPedidoDiaCache = new Map((pedidosRes.data || []).map(r => [pcpCafeChave(r.contrato_id, r.seq), r]));
+  cafePadariaHorariosPeriodo = new Map((horariosRes.data || []).map(r => [`${r.contrato_id}__${r.periodo}`, r.horario_entrega]));
   cafePadariaExtrasAbertos = new Set();
   cafePadariaExtrasPeriodo = new Map();
   cafePadariaDataCarregada = ymd;
@@ -20039,6 +20049,35 @@ function pcpCafeFornecedorClienteInfo(contratoId){
   const ids = new Set(itens.map(i => i.fornecedor_id).filter(Boolean));
   return { fornecedorId: itens[0] ? itens[0].fornecedor_id : null, misto: ids.size > 1 };
 }
+// 01/12/2026, pedido do Marcelo: mesma ideia de pcpCafeFornecedorClienteInfo acima, mas só pros itens de UM
+// período — pra permitir que a tabela de Tarde tenha uma padaria diferente da de Manhã, sem mexer nos itens
+// do outro período (ver pcpCafeSalvarFornecedorClientePeriodo logo abaixo).
+function pcpCafeFornecedorClienteInfoPeriodo(contratoId, periodo){
+  const itens = (cafePadariaItens.get(contratoId) || []).filter(it => (it.periodo || "manha") === periodo);
+  const ids = new Set(itens.map(i => i.fornecedor_id).filter(Boolean));
+  return { fornecedorId: itens[0] ? itens[0].fornecedor_id : null, misto: ids.size > 1 };
+}
+// grava o fornecedor só nos itens DAQUELE período (nunca nos de outro período do mesmo cliente) — diferente
+// de pcpCafeSalvarFornecedorCliente, que atualiza TODOS os itens do cliente de uma vez (usado só pelo card
+// principal/catch-all, onde não existe recorte por período).
+async function pcpCafeSalvarFornecedorClientePeriodo(contratoId, periodo, fornecedorId){
+  const itensDoPeriodo = (cafePadariaItens.get(contratoId) || []).filter(it => (it.periodo || "manha") === periodo);
+  if(!itensDoPeriodo.length) return true; // período ainda sem produto cadastrado — nada pra atualizar
+  const { error } = await sb.from('cafe_padaria_itens').update({fornecedor_id: fornecedorId || null, alterado_em: new Date().toISOString(), alterado_por: usuarioId || null}).in('id', itensDoPeriodo.map(it => it.id));
+  if(error){ showAlert("Erro ao salvar a padaria do período: " + error.message); return false; }
+  itensDoPeriodo.forEach(it => it.fornecedor_id = fornecedorId || null);
+  return true;
+}
+// horário de entrega por cliente×período (tabelas dedicadas de Tarde/Noite/manhã extra) — standing, igual o
+// horário do card principal, só que com a chave composta. Upsert simples (sem onConflict-RPC como o
+// principal, que existia por outro motivo histórico) direto na tabela cafe_padaria_horario_periodo.
+async function pcpCafeSalvarHorarioPeriodo(contratoId, periodo, horario){
+  const valor = (horario || "").trim() || null;
+  const { error } = await sb.from('cafe_padaria_horario_periodo').upsert({ contrato_id: contratoId, periodo, horario_entrega: valor, alterado_em: new Date().toISOString(), alterado_por: usuarioId || null }, { onConflict: 'contrato_id,periodo' });
+  if(error){ showAlert("Erro ao salvar horário do período: " + error.message); return false; }
+  cafePadariaHorariosPeriodo.set(`${contratoId}__${periodo}`, valor);
+  return true;
+}
 function pcpCafeGrupoLabel(g){ return {fixo:"Fixo", variavel:"Variável", per_capita:"Per cápita", servico:"Serviço"}[g] || g; }
 function pcpCafeHtml(unidadeFiltro, ymd, diaLabel, clienteFiltro){
   const fornecedoresPad = pcpCafeFornecedores();
@@ -20132,18 +20171,31 @@ function pcpCafeHtml(unidadeFiltro, ymd, diaLabel, clienteFiltro){
     // "+ Produto" fica escondido só na caixa extra genérica (sem período) — numa tabela dedicada por período
     // faz sentido continuar cadastrando produto novo direto dali (já nasce com o período certo marcado).
     const mostrarAddProduto = !ehExtra || periodoBox;
+    // 01/12/2026, pedido do Marcelo: "Padaria que atende" e "Horário de entrega" faltavam nas tabelas
+    // dedicadas por período (Tarde/Noite/manhã extra) — antes só o card principal (catch-all, periodoBox
+    // null) tinha esses campos. Agora qualquer caixa com período definido também tem os seus — próprios,
+    // sem mexer no horário/padaria do card principal (ver pcpCafeSalvarHorarioPeriodo/
+    // pcpCafeSalvarFornecedorClientePeriodo). A caixa "+ Pedido extra" genérica (ehExtra sem período)
+    // continua sem esses campos — ela é só "mais um pouco do mesmo pedido", não um horário novo.
+    const mostrarConfigEntrega = !ehExtra || periodoBox;
+    const fiEntrega = periodoBox ? pcpCafeFornecedorClienteInfoPeriodo(cli.id, periodoBox) : fiCliente;
+    const horarioEntregaAtual = periodoBox ? (cafePadariaHorariosPeriodo.get(`${cli.id}__${periodoBox}`) || "") : (contratos.get(cli.id)?.cafe_horario_entrega || "");
+    const labelPadaria = periodoBox ? `Padaria que atende — ${escapeHtml(CAFE_PERIODO_LABEL[periodoBox])}` : "Padaria que atende";
+    const labelHorario = periodoBox ? `Horário de entrega — ${escapeHtml(CAFE_PERIODO_LABEL[periodoBox])}` : "Horário de entrega";
+    const fornecedorFieldHtml = mostrarConfigEntrega ? `<div class="field" style="max-width:170px; margin:0;"><label style="font-size:11px;">${labelPadaria}</label>
+            <select class="${periodoBox ? "cafe-fornecedor-cliente-periodo" : "cafe-fornecedor-cliente"} select-like-semana" data-cafe-fornecedor-cliente="${cli.id}" ${periodoBox ? `data-cafe-periodo="${periodoBox}"` : ""}>${fornecedoresPad.map(f => `<option value="${f.id}" ${f.id === fiEntrega.fornecedorId ? "selected" : ""}>${escapeHtml(f.nome)}</option>`).join("")}</select>
+            ${fiEntrega.misto ? `<div class="footnote" style="color:var(--critical); margin:2px 0 0;">produtos deste${periodoBox ? " período" : " cliente"} estão com padarias diferentes entre si — escolher aqui unifica todos</div>` : ""}
+          </div>` : "";
+    const horarioFieldHtml = mostrarConfigEntrega ? `<div class="field" style="max-width:160px; margin:0;"><label style="font-size:11px;">${labelHorario}</label><input type="text" class="${periodoBox ? "cafe-horario-periodo" : "cafe-horario"}" data-cafe-horario="${cli.id}" ${periodoBox ? `data-cafe-periodo="${periodoBox}"` : ""} value="${escapeHtml(horarioEntregaAtual)}" placeholder="${periodoBox ? "ex.: 15h00" : "ex.: 7h00"}"></div>` : "";
     return `<div class="panel cafe-card">
       <div class="panel-head"><h3 style="font-size:14px;">${escapeHtml(cli.nome_cliente)} <span class="chip neutral" style="font-weight:400;">${escapeHtml(diaLabel)} · ${fmtDataYMD(ymd).slice(0,5)}</span>${rotuloCaixa}</h3>
         ${ehExtra ? "" : `<button type="button" class="btn small ghost" data-cafe-excluir-cliente="${cli.id}">Remover cliente</button>`}</div>
       <div class="panel-body" style="padding:10px 14px;">
         ${avisoCaixa}
         <div style="display:flex; gap:14px; flex-wrap:wrap; margin-bottom:10px;">
-          ${ehExtra ? "" : `<div class="field" style="max-width:170px; margin:0;"><label style="font-size:11px;">Padaria que atende</label>
-            <select class="cafe-fornecedor-cliente select-like-semana" data-cafe-fornecedor-cliente="${cli.id}">${fornecedoresPad.map(f => `<option value="${f.id}" ${f.id === fiCliente.fornecedorId ? "selected" : ""}>${escapeHtml(f.nome)}</option>`).join("")}</select>
-            ${fiCliente.misto ? `<div class="footnote" style="color:var(--critical); margin:2px 0 0;">produtos deste cliente estão com padarias diferentes entre si — escolher aqui unifica todos</div>` : ""}
-          </div>`}
+          ${fornecedorFieldHtml}
           ${temPerCapita ? `<div class="field" style="max-width:240px; margin:0;"><label style="font-size:11px;">${labelHospedes}</label><input type="number" min="0" step="1" class="cafe-hospedes" data-cafe-hosp="${cli.id}" data-cafe-seq="${seq}" value="${pedidoRow && pedidoRow.hospedes_previstos != null ? pedidoRow.hospedes_previstos : ""}" placeholder="informar à tarde"></div>` : ""}
-          ${ehExtra ? "" : `<div class="field" style="max-width:160px; margin:0;"><label style="font-size:11px;">Horário de entrega</label><input type="text" class="cafe-horario" data-cafe-horario="${cli.id}" value="${escapeHtml(contratos.get(cli.id)?.cafe_horario_entrega || "")}" placeholder="ex.: 7h00"></div>`}
+          ${horarioFieldHtml}
         </div>
         ${tabelaProdutos}
         <div style="display:flex; gap:8px; align-items:center; margin-top:10px; flex-wrap:wrap;">
@@ -20351,13 +20403,22 @@ function pcpCafeTextoPedido(fornecedorId, ymd, diaLabel){
       if(total <= 0) return null;
       return `${fmtNum(total,0)} ${it.produto}`;
     };
+    // 01/12/2026, pedido do Marcelo: horário de entrega virou por período (tabela dedicada de Tarde/Noite
+    // pode ter horário diferente da manhã) — antes era 1 horário só por cliente (contratos.
+    // cafe_horario_entrega), citado uma vez no topo do bloco. Agora cada período com algo a pedir mostra o
+    // SEU horário (se tiver um cadastrado) junto do próprio cabeçalho; sem tabela dedicada daquele período,
+    // não tem horário específico pra mostrar (fica só o nome do período, como sempre foi).
+    const horarioDoPeriodo = p => pcpCafePeriodosDedicados(cli.id).has(p)
+      ? cafePadariaHorariosPeriodo.get(`${cli.id}__${p}`) || null
+      : (p === "manha" ? (contratos.get(cli.id)?.cafe_horario_entrega || null) : null);
     const linhas = CAFE_PERIODOS.flatMap(p => {
       const ls = itens.filter(it => (it.periodo || "manha") === p).map(linhaProduto).filter(Boolean);
-      return ls.length ? [`*${CAFE_PERIODO_LABEL[p]}*`, ...ls] : [];
+      if(!ls.length) return [];
+      const h = horarioDoPeriodo(p);
+      return [`*${CAFE_PERIODO_LABEL[p]}${h ? ` — entregar ${h}` : ""}*`, ...ls];
     });
     if(!linhas.length) return null;
-    const horario = contratos.get(cli.id)?.cafe_horario_entrega;
-    return `📍 ${cli.nome}${horario ? ` — entregar ${horario}` : ""}\n\n${linhas.join("\n")}`;
+    return `📍 ${cli.nome}\n\n${linhas.join("\n")}`;
   }).filter(Boolean);
   return `${f ? f.nome : "Padaria"} — ${diaLabel}, ${fmtDataYMD(ymd)}\n\n${blocos.join("\n\n____________\n\n")}`;
 }
@@ -20485,6 +20546,15 @@ function pcpCafeBind(content, unidadeFiltro, ymd, diaLabel, semana){
     const { error } = await sb.rpc('pcp_definir_cafe_horario', { p_contrato_id: contratoId, p_horario: valor });
     if(error){ showAlert("Erro ao salvar horário: " + error.message); return; }
     const c = contratos.get(contratoId); if(c) c.cafe_horario_entrega = valor;
+  }));
+  // 01/12/2026: horário/padaria das tabelas DEDICADAS por período (Tarde/Noite/manhã extra) — cache e tabela
+  // próprios (cafePadariaHorariosPeriodo / cafe_padaria_horario_periodo), nunca mexem no horário do card
+  // principal acima (contratos.cafe_horario_entrega).
+  content.querySelectorAll(".cafe-horario-periodo").forEach(inp => inp.addEventListener("change", async () => {
+    if(await pcpCafeSalvarHorarioPeriodo(inp.dataset.cafeHorario, inp.dataset.cafePeriodo, inp.value) === false) renderPCP();
+  }));
+  content.querySelectorAll(".cafe-fornecedor-cliente-periodo").forEach(sel => sel.addEventListener("change", async () => {
+    if(await pcpCafeSalvarFornecedorClientePeriodo(sel.dataset.cafeFornecedorCliente, sel.dataset.cafePeriodo, sel.value)) renderPCP();
   }));
   content.querySelectorAll("[data-cafe-editar-item]").forEach(b => b.addEventListener("click", () => {
     const tr = b.closest("tr[data-cafe-item]");
