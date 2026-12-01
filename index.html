@@ -1863,12 +1863,31 @@ document.addEventListener("keydown", e => {
   }, 0);
 });
 
+// Limpa rascunhos de autosave de pedido (pdDraftAutosave:*) com mais de 3 dias (01/12/2026, relato da
+// compradora: 44 rascunhos acumulados desde 18/11, nenhum limpo sozinho — ver correção dos "vigias" em
+// openPedidoModal). Roda 1x por login, como rede de segurança — não deveria mais acumular depois da
+// correção, mas qualquer rascunho que escape (ex.: aba fechada à força, sem chegar a rodar o JS de
+// limpeza) não fica preso pra sempre. Nunca mexe em rascunho de hoje/ontem, pra não atrapalhar um pedido
+// ainda em andamento.
+function limparRascunhosAutosaveAntigos(){
+  const LIMITE_MS = 3 * 24 * 3600 * 1000;
+  try{
+    Object.keys(localStorage).filter(k => k.startsWith("pdDraftAutosave:")).forEach(k => {
+      try{
+        const raw = localStorage.getItem(k);
+        const salvo = raw ? JSON.parse(raw) : null;
+        if(!salvo || !salvo.ts || (Date.now() - salvo.ts) > LIMITE_MS) localStorage.removeItem(k);
+      }catch(e){ localStorage.removeItem(k); } // entrada corrompida — remove também
+    });
+  }catch(e){ /* localStorage pode falhar (modo privado) — limpeza é best-effort */ }
+}
 async function showApp(user){
   currentUser = user;
   usuarioId = user.email;
   meEmailEl.textContent = user.email;
   loginScreen.hidden = true;
   appEl.hidden = false;
+  limparRascunhosAutosaveAntigos();
   await carregarMeusAcessos();
   aplicarMenuPorPerfil();
   if(!possoVerView(currentView)) currentView = primeiraViewPermitida() || currentView;
@@ -12831,6 +12850,17 @@ async function openPedidoModal(id, opts){
   draft.itens.forEach(l => { if(l.insumo_id && !l.insumo_compra_id) l.insumo_compra_id = insumoCompraPadraoDaBase(l.insumo_id); });
 
   const root = document.getElementById("modal-root");
+  // 01/12/2026, correção (relato da compradora): os listeners de autosave abaixo ficavam presos direto
+  // no #modal-root (elemento fixo, reaproveitado por TODAS as modais do sistema) e nunca eram removidos
+  // ao fechar — cada vez que um pedido era aberto, mais um "vigia" ficava ativo, e todos reagiam à MESMA
+  // digitação seguinte, gravando rascunho em cima de pedidos antigos (inclusive o de "pedido novo"), às
+  // vezes no mesmo milissegundo. Um AbortController por abertura permite desligar só os listeners desta
+  // instância; abortar o controller da abertura anterior aqui (antes de criar os próprios) garante que
+  // nunca fica mais de 1 vigia ativo, mesmo que algum fechamento anterior tenha escapado da limpeza
+  // abaixo (close-m/cancel-m/fechar-m/overlay) por algum caminho que a gente não previu.
+  if(window.__pedidoModalAC) window.__pedidoModalAC.abort();
+  const pedidoModalAC = new AbortController();
+  window.__pedidoModalAC = pedidoModalAC;
   const destinos = destinoOpcoes();
   // produtos de compra ativos, ordenados — é o que o campo "Produto" do pedido busca agora (não mais o
   // insumo base direto). Cada um resolve pro seu insumo base (c.insumo_base_id) pra grupo/unidade/custo.
@@ -12891,10 +12921,13 @@ async function openPedidoModal(id, opts){
       </div>
     </div>`;
 
-  document.getElementById("close-m").onclick = () => root.innerHTML = "";
-  document.getElementById("cancel-m").onclick = () => root.innerHTML = "";
-  document.getElementById("fechar-m").onclick = () => root.innerHTML = "";
-  document.getElementById("ov").addEventListener("click", e => { if(e.target.id==="ov") root.innerHTML=""; });
+  // 01/12/2026: fechar por qualquer caminho (X, Cancelar, Fechar, clique fora) desliga o vigia desta
+  // abertura — o rascunho em si continua guardado (comportamento de sempre), só o listener que o escreve
+  // é que para de reagir a digitação em modais futuras.
+  document.getElementById("close-m").onclick = () => { pedidoModalAC.abort(); root.innerHTML = ""; };
+  document.getElementById("cancel-m").onclick = () => { pedidoModalAC.abort(); root.innerHTML = ""; };
+  document.getElementById("fechar-m").onclick = () => { pedidoModalAC.abort(); root.innerHTML = ""; };
+  document.getElementById("ov").addEventListener("click", e => { if(e.target.id==="ov"){ pedidoModalAC.abort(); root.innerHTML=""; } });
 
   // autosave contínuo (ver comentário no topo da função): qualquer input/change dentro do modal — nos
   // campos do cabeçalho e nas linhas de item — dispara um salvamento debounced no localStorage. Cliques
@@ -12904,6 +12937,10 @@ async function openPedidoModal(id, opts){
   function scheduleAutosave(){
     clearTimeout(autosaveTimer);
     autosaveTimer = setTimeout(() => {
+      // 01/12/2026: o fechamento/salvamento aborta pedidoModalAC, mas uma gravação já agendada (setTimeout
+      // em voo) não é cancelada só por isso — sem este guard, ela ainda executaria depois do abort e
+      // recriaria o rascunho que o "Salvar pedido" acabou de limpar (ver localStorage.removeItem abaixo).
+      if(pedidoModalAC.signal.aborted) return;
       try{
         const destIdx = +document.getElementById("pd-destino").value;
         const dest = destinos[destIdx] || destinos[0];
@@ -12924,8 +12961,10 @@ async function openPedidoModal(id, opts){
       }catch(e){ /* localStorage pode falhar (modo privado, cota) — autosave é best-effort */ }
     }, 400);
   }
-  root.addEventListener("input", scheduleAutosave);
-  root.addEventListener("change", scheduleAutosave);
+  // signal (01/12/2026): liga o próprio desligamento ao pedidoModalAC desta abertura — abortar em
+  // qualquer um dos pontos acima já remove estes dois listeners sozinho, sem precisar de removeEventListener.
+  root.addEventListener("input", scheduleAutosave, { signal: pedidoModalAC.signal });
+  root.addEventListener("change", scheduleAutosave, { signal: pedidoModalAC.signal });
   // 18/11/2026, correção (relato da compradora): ao reabrir recém-salvo (opts.savedAt), não há nada
   // digitado para proteger — gravar aqui criava um rascunho "fantasma" sob a chave do pedido já salvo,
   // que depois aparecia como "lançamento não salvo" na próxima vez que o pedido fosse aberto, mesmo
@@ -13264,6 +13303,12 @@ async function openPedidoModal(id, opts){
         if(error) throw error;
         savedId = inserted.id;
       }
+      // 01/12/2026: cancela o autosave agendado e desliga o vigia desta abertura ANTES de limpar o
+      // rascunho — sem isso, uma gravação já em voo (setTimeout de 400ms) ainda executava depois do
+      // removeItem e recriava o rascunho na hora, fazendo o aviso de "lançamento não salvo" reaparecer
+      // mesmo o pedido já estando salvo no banco (era isto que o aviso da compradora mostrava).
+      clearTimeout(autosaveTimer);
+      pedidoModalAC.abort();
       try{ localStorage.removeItem(autosaveKey); }catch(e){}
       await loadPedidos();
       if(atualizarCustos && itensCusto.length) await atualizarCustosInsumosDoPedido(itensCusto, data_pedido);
