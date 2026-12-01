@@ -16847,10 +16847,12 @@ function pcpImprimirProteinasRbHtml(resCompletos){
   // 25/11/2026: pedido do Marcelo — na impressão não sai o "Calculado", só a quantidade a produzir
   // (a tela de Substituições continua mostrando os dois, pra referência de quem está digitando).
   // 25/11/2026, pedido do Marcelo: a quantidade impressa pro RB não é em kg, é em UNIDADES — conversão
-  // só de EXIBIÇÃO (mesma régua de pcpGramagemSubstituicao: kg por unidade = rendimento_kg/rendimento_und
-  // da ficha), nunca muda o valor gravado em pcp_ajustes nem o que entra em Produção/Requisição/CMV (que
-  // continuam em kg, por dentro, exatamente como já funcionava). Ficha sem rendimento_und cadastrado não
-  // tem como converter — nesse caso mostra o kg mesmo, com aviso, em vez de inventar um número.
+  // de EXIBIÇÃO (mesma régua de pcpGramagemSubstituicao: kg por unidade = rendimento_kg/rendimento_und
+  // da ficha). pcp_ajustes.valor_efetivo continua em kg por dentro, pros mesmos motores de Produção/
+  // Requisição/CMV de sempre. Desde 01/12/2026 o colaborador já digita em unidades na tela (ver nota
+  // grande em pcpRbProteinasHtml) e a gravação converte pra kg — então esta conta aqui é só o inverso
+  // exato daquela, garantindo que sai impresso o MESMO número que foi lançado. Ficha sem rendimento_und
+  // cadastrado não tem como converter — nesse caso mostra o kg mesmo, com aviso, em vez de inventar um número.
   const linhaHtml = l => {
     const kg = l.ajuste ? Number(l.ajuste.valor_efetivo) : l.qtdCalculada;
     const kgPorUnidade = pcpGramagemSubstituicao(fichas.get(l.fichaId));
@@ -20613,20 +20615,36 @@ function pcpRbProteinasLinhas(res){
   const linhas = g.linhas.filter(l => (fichas.get(l.fichaId)?.grupo || "") === "PROTEÍNA" && pcpServicosSel.has(l.servico));
   return linhas.length ? { ...g, linhas } : null;
 }
+// 01/12/2026, pedido do Marcelo: campo "Quantidade a produzir" passou a ser lançado em UNIDADES (ex.: "50
+// filés"), não mais em kg — o colaborador do PCP sabe quantas peças vai produzir, não o peso; antes tinha
+// que converter de cabeça (e por isso o campo "ficava sempre sem valor lançado"). Conversão un.↔kg usa a
+// mesma régua de pcpGramagemSubstituicao (rendimento_kg/rendimento_und da ficha) já usada na impressão —
+// o valor gravado em pcp_ajustes.valor_efetivo continua em KG por dentro (ver conversão na gravação, em
+// pcpSubstituicoesBind), pros mesmos motores de Produção/Requisição/CMV de sempre; só a tela (e a
+// impressão, que já convertia desde 25/11/2026) mudam de unidade de exibição. Ficha sem rendimento_und
+// cadastrado não tem como converter — nesse caso o campo continua em kg mesmo, com aviso "(kg)" ao lado.
 function pcpRbProteinasHtml(res){
   const g = pcpRbProteinasLinhas(res);
   if(!g) return "";
-  const linhasHtml = g.linhas.map(l => `<tr data-rb-prot-contrato="${g.id}" data-rb-prot-ficha="${l.fichaId}" data-rb-prot-servico="${l.servico}" data-rb-prot-dia="${res.dia}">
+  const linhasHtml = g.linhas.map(l => {
+    const kgPorUnidade = pcpGramagemSubstituicao(fichas.get(l.fichaId));
+    const calcTxt = kgPorUnidade ? `${fmtNum(l.qtdCalculada / kgPorUnidade, 0)} un.` : pcpFmtQtd(l.qtdCalculada, l.fichaId);
+    const valorAtualKg = l.ajuste ? Number(l.ajuste.valor_efetivo) : null;
+    const valorInput = valorAtualKg === null ? "" : (kgPorUnidade ? fmtNum(valorAtualKg / kgPorUnidade, 0) : valorAtualKg);
+    const placeholder = kgPorUnidade ? fmtNum(l.qtdCalculada / kgPorUnidade, 0) : pcpFmtQtd(l.qtdCalculada, l.fichaId);
+    const avisoKg = kgPorUnidade ? "" : ` <span class="footnote" style="font-weight:400;" title="Ficha sem rendimento_und cadastrado — não dá pra converter pra unidades; lançamento continua em kg">(kg)</span>`;
+    return `<tr data-rb-prot-contrato="${g.id}" data-rb-prot-ficha="${l.fichaId}" data-rb-prot-servico="${l.servico}" data-rb-prot-dia="${res.dia}">
       <td class="name-cell">${escapeHtml(l.nomeReceita)}</td>
       <td>${PCP_TURNOS.find(t => t.id === l.servico).nome}</td>
-      <td class="num-cell">${pcpFmtQtd(l.qtdCalculada, l.fichaId)}</td>
-      <td><input type="number" step="0.01" min="0" class="rb-prot-valor" value="${l.ajuste ? Number(l.ajuste.valor_efetivo) : ""}" data-orig="${l.ajuste ? Number(l.ajuste.valor_efetivo) : ""}" placeholder="${pcpFmtQtd(l.qtdCalculada, l.fichaId)}" style="width:90px;"></td>
-    </tr>`).join("");
+      <td class="num-cell">${calcTxt}</td>
+      <td><input type="number" step="${kgPorUnidade ? 1 : 0.01}" min="0" class="rb-prot-valor" value="${valorInput}" data-orig="${valorInput}" placeholder="${placeholder}" style="width:90px;">${avisoKg}</td>
+    </tr>`;
+  }).join("");
   return `<div class="panel" style="margin-bottom:14px; border-color:#2e7d32;">
     <div class="panel-head"><h3 style="font-size:14px;">Proteínas do dia — RB Bragantino</h3><span class="hint">Pessoas atendidas: <strong>${fmtNum(g.pessoas,0)}</strong></span></div>
     <div class="panel-body">
-      <p class="footnote" style="margin:0 0 8px;">Quantidade de cada proteína do cardápio do dia que a cozinha vai produzir de fato — diferente da grade de substituições abaixo (que é troca por outro prato). Deixe em branco para manter o calculado pelo headcount do contrato.</p>
-      <div class="table-wrap"><table><thead><tr><th>Proteína do dia</th><th>Serviço</th><th style="text-align:right;">Calculado</th><th>Quantidade a produzir</th></tr></thead><tbody>${linhasHtml}</tbody></table></div>
+      <p class="footnote" style="margin:0 0 8px;">Quantidade de cada proteína do cardápio do dia que a cozinha vai produzir de fato, em UNIDADES (ex.: 50 filés) — diferente da grade de substituições abaixo (que é troca por outro prato). Deixe em branco para manter o calculado pelo headcount do contrato.</p>
+      <div class="table-wrap"><table><thead><tr><th>Proteína do dia</th><th>Serviço</th><th style="text-align:right;">Calculado</th><th>Quantidade a produzir (un.)</th></tr></thead><tbody>${linhasHtml}</tbody></table></div>
     </div>
   </div>`;
 }
@@ -20967,8 +20985,13 @@ function pcpSubstituicoesBind(content, semana, unidadeFiltro, resPorDia){
           const existenteAj = pcpBuscarAjuste(diaCel, contratoId, fichaId, servico);
           if(existenteAj) await pcpRemoverAjuste(existenteAj.id);
         } else {
-          const valor = parseFloat(raw.replace(",", "."));
-          if(!(valor >= 0)){ showAlert("Quantidade de proteína do RB Bragantino precisa ser maior ou igual a zero — esse campo não foi salvo."); continue; }
+          const digitado = parseFloat(raw.replace(",", "."));
+          if(!(digitado >= 0)){ showAlert("Quantidade de proteína do RB Bragantino precisa ser maior ou igual a zero — esse campo não foi salvo."); continue; }
+          // 01/12/2026: digitado é em UNIDADES (ver nota grande em pcpRbProteinasHtml) — converte pra kg só
+          // aqui, na gravação; pcp_ajustes.valor_efetivo continua em kg por dentro, pros mesmos motores de
+          // sempre. Sem rendimento_und cadastrado não dá pra converter — grava o digitado direto (já é kg).
+          const kgPorUnidade = pcpGramagemSubstituicao(fichas.get(fichaId));
+          const valor = kgPorUnidade ? digitado * kgPorUnidade : digitado;
           await pcpSalvarAjuste(semana, diaCel, ct.unidade, contratoId, fichaId, servico, valor, PCP_RB_PROTEINA_MOTIVO, "");
         }
       }
