@@ -7857,7 +7857,7 @@ function renderEventos(){
               <td class="name-cell">${escapeHtml(e.cliente)}</td>
               <td class="tag-sheet">${e.unidade === "filial" ? "Filial" : e.unidade === "matriz" ? "Matriz" : '<span style="color:var(--text-faint);">—</span>'}</td>
               <td style="white-space:nowrap;">${fmtDataBr(e.data)}</td>
-              <td style="font-size:12.5px; max-width:360px;">${escapeHtml(e.descricao||"")}</td>
+              <td style="font-size:12.5px; max-width:360px; white-space:normal; word-break:break-word;">${escapeHtml(e.descricao||"")}</td>
               <td class="num-cell">${fmtMoney(e.valor_faturado||0)}</td>
               <td class="num-cell">${custoTxt}</td>
               <td class="num-cell">${fmtMoney(margemEvento(e))}</td>
