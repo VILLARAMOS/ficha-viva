@@ -6299,13 +6299,13 @@ function montarTabelaAlmoco(num, semana){
         const itensParaSalvar = d.itens.map(l => ({ categoria: l.categoria, nome: l.nome||"", ficha_id: l.ficha_id||null, insumo_id: l.insumo_id||null, gramagem_kg: l.gramagem_kg ?? null }));
         const custoPlanejado = d.itens.reduce((s,l) => s + custoLinhaCardapio(l), 0);
         const data = { cardapio_num: num, semana, dia, itens: itensParaSalvar, custo_planejado: custoPlanejado, preco_venda_planejado: d.precoVenda };
+        // doc_id_legado é recalculado em TODO salvamento, não só na criação (correção de 03/12/2026 —
+        // ver nota em cima de btn-salvar-semana da tela de café, mesma causa raiz nos dois lugares).
+        data.doc_id_legado = `semana${semana}-${dia.toLowerCase()}-cardapio${num}`;
         Object.assign(data, carimbo());
         let error;
         if(d.id){ ({error} = await sb.from('cardapios').update(data).eq('id', d.id)); }
-        else{
-          data.doc_id_legado = `semana${semana}-${dia.toLowerCase()}-cardapio${num}`;
-          ({error} = await sb.from('cardapios').insert(data));
-        }
+        else{ ({error} = await sb.from('cardapios').insert(data)); }
         if(error) throw error;
       }
       await loadCardapios();
@@ -6505,16 +6505,22 @@ function montarTabelaCafe(num, semana){
         novasDias[DIA_KEY_CAFE[dia]] = { cardapio_num: num, dia, semana, itens: itensParaSalvar };
       });
       const data = { dias: novasDias };
+      // doc_id_legado/chave/cardapio_num/semana recalculados em TODO salvamento, não só na criação —
+      // correção de 03/12/2026: antes só eram gravados ao criar a linha (else abaixo), então se o
+      // número da semana de uma linha já existente fosse corrigido depois (ex.: ajuste de numeração),
+      // o UPDATE gravava a `semana` nova dentro de cada dia (novasDias) mas deixava o doc_id_legado
+      // da linha (e o cardapio_num/semana de nível superior) presos no valor antigo. Mais tarde, ao
+      // criar a linha certa pra essa semana (já com o número corrigido), o INSERT gerava o mesmo
+      // doc_id_legado da linha órfã antiga e batia na constraint única (cardapios_cafe_semana, mesma
+      // causa do cardapios_doc_id_legado_key no Cardápio de refeição).
+      data.doc_id_legado = `cafe-${num}-semana${semana}`;
+      data.chave = `cafe-${num}`;
+      data.cardapio_num = num;
+      data.semana = semana;
       Object.assign(data, carimbo());
       let error;
       if(draftCafe.id){ ({error} = await sb.from('cardapios_cafe_semana').update(data).eq('id', draftCafe.id)); }
-      else{
-        data.doc_id_legado = `cafe-${num}-semana${semana}`;
-        data.chave = `cafe-${num}`;
-        data.cardapio_num = num;
-        data.semana = semana;
-        ({error} = await sb.from('cardapios_cafe_semana').insert(data));
-      }
+      else{ ({error} = await sb.from('cardapios_cafe_semana').insert(data)); }
       if(error) throw error;
       await loadCafeSemanas();
       errEl.textContent = "";
@@ -6554,16 +6560,16 @@ async function copiarSemanaCardapio(grupo, srcNum, srcSemana, destNum, destSeman
       novasDias[DIA_KEY_CAFE[dia]] = { cardapio_num: destNum, dia, semana: destSemana, itens: (src?.itens||[]).map(i => ({...i})) };
     });
     const data = { dias: novasDias };
+    // doc_id_legado/chave/cardapio_num/semana sempre recalculados (mesma correção de 03/12/2026 do
+    // salvamento normal — ver nota em btn-salvar-semana do café).
+    data.doc_id_legado = `cafe-${destNum}-semana${destSemana}`;
+    data.chave = `cafe-${destNum}`;
+    data.cardapio_num = destNum;
+    data.semana = destSemana;
     Object.assign(data, carimbo());
     let error;
     if(destRow){ ({error} = await sb.from('cardapios_cafe_semana').update(data).eq('id', destRow.id)); }
-    else {
-      data.doc_id_legado = `cafe-${destNum}-semana${destSemana}`;
-      data.chave = `cafe-${destNum}`;
-      data.cardapio_num = destNum;
-      data.semana = destSemana;
-      ({error} = await sb.from('cardapios_cafe_semana').insert(data));
-    }
+    else { ({error} = await sb.from('cardapios_cafe_semana').insert(data)); }
     if(error) throw error;
     await loadCafeSemanas();
     return;
@@ -6575,14 +6581,14 @@ async function copiarSemanaCardapio(grupo, srcNum, srcSemana, destNum, destSeman
     const itensParaSalvar = (src?.itens||[]).map(i => ({...i}));
     const custoPlanejado = itensParaSalvar.reduce((s,l) => s + custoLinhaCardapio(l), 0);
     const data = { cardapio_num: destNum, semana: destSemana, dia, itens: itensParaSalvar, custo_planejado: custoPlanejado, preco_venda_planejado: src?.preco_venda_planejado ?? null };
+    // doc_id_legado sempre recalculado (mesma correção de 03/12/2026 do salvamento normal — ver nota
+    // em btn-salvar-semana do Cardápio de refeição).
+    data.doc_id_legado = `semana${destSemana}-${dia.toLowerCase()}-cardapio${destNum}`;
     Object.assign(data, carimbo());
     const dest = destPorDia.get(dia);
     let error;
     if(dest){ ({error} = await sb.from('cardapios').update(data).eq('id', dest.id)); }
-    else{
-      data.doc_id_legado = `semana${destSemana}-${dia.toLowerCase()}-cardapio${destNum}`;
-      ({error} = await sb.from('cardapios').insert(data));
-    }
+    else{ ({error} = await sb.from('cardapios').insert(data)); }
     if(error) throw error;
   }
   await loadCardapios();
