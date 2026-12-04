@@ -21740,7 +21740,11 @@ function pcpQuantFiltrosHtml(diasSelState, contratosMatriz, contratosFilial, ids
 }
 function pcpQuantHtml(unidadeFiltro, semana, diasSel, clienteFiltro){
   const diasAtivos = DIAS_ORDEM.filter(d => diasSel.has(d));
-  const clientes = [...contratos.entries()]
+  // 04/12/2026: contratosComExtrasPcp() em vez de contratos.entries() — BUG achado pelo Marcelo: o painel
+  // de seleção (quantContratosMatriz/Filial, acima em renderPCP) já tinha sido corrigido pra incluir o
+  // Extra como chip marcável, mas esta função — quem de fato desenha as linhas da tabela — ainda buscava
+  // só em `contratos`, então o Extra nunca virava linha, mesmo com o chip marcado.
+  const clientes = contratosComExtrasPcp()
     .filter(([, ct]) => ct.ativo !== false)
     .filter(([, ct]) => !unidadeFiltro || unidadeFiltro === "todos" || ct.unidade === unidadeFiltro)
     .filter(([id]) => clienteFiltro.has(id))
