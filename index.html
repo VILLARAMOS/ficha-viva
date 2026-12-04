@@ -21531,10 +21531,12 @@ function pcpPesosBind(content){
    passam a operar por turno, nunca misturando itens de turnos diferentes na mesma conta.
    Duas ações separadas de propósito (decisão de 23/11, pra não misturar ajuste operacional com renegociação
    comercial):
-   - "Ajustar só esta semana": grava em previsao_compra.quantidade_ajustada — o MESMO campo que a Lista
-     de compra (Compras) usa, reaproveitado aqui sem duplicar mecanismo (pcpQuantGravarPrevisao, upsert
-     próprio, não passa pelo comprasDraft da aba Compras pra não arrastar rascunho esquecido de lá).
-   - "Atualizar quantidade do contrato": regrava contrato_itens.quantidade_dia (a baseline) e, reaproveitando
+   - "Salvar ajuste" (nome até 04/12/2026: "Ajustar só esta semana"): grava em
+     previsao_compra.quantidade_ajustada — o MESMO campo que a Lista de compra (Compras) usa, reaproveitado
+     aqui sem duplicar mecanismo (pcpQuantGravarPrevisao, upsert próprio, não passa pelo comprasDraft da aba
+     Compras pra não arrastar rascunho esquecido de lá). Pede confirmação (04/12/2026) antes de gravar.
+   - "Atualizar contrato" (nome até 04/12/2026: "Atualizar quantidade do contrato"): regrava
+     contrato_itens.quantidade_dia (a baseline) e, reaproveitando
      pcpAjusteAutoPorMudancaContrato/pcpAplicarAjusteAutoContrato (mesmo fluxo do save da aba Contratos),
      já empurra o número novo pras semanas futuras sem histórico — pede confirmação explícita, porque isso
      é o número que entra em faturamento, não só produção desta semana.
@@ -21608,6 +21610,10 @@ async function pcpQuantGravarPrevisao(ajustes){
 }
 async function pcpQuantSalvarSemana(){
   if(!pcpQuantDraft.size || pcpQuantSalvando) return;
+  // 04/12/2026, pedido do Marcelo: confirmação antes de gravar, igual já existia em "Atualizar contrato" —
+  // aqui é só um aviso informativo (não mexe em contrato nem faturamento), pra não ter ação de 1 clique só
+  // sem nenhum retorno de "você tem certeza" antes de sair da tela.
+  if(!confirm(`Isso vai gravar o ajuste de quantidade de atendimento só para ${rotuloSemana(pcpSemanaSel)} (não altera a quantidade contratada nem as semanas seguintes). Confirma?`)) return;
   pcpQuantSalvando = true; renderPCP();
   try{
     const ajustes = [];
@@ -21635,7 +21641,7 @@ async function pcpQuantSalvarSemana(){
 async function pcpQuantAtualizarContrato(){
   if(!pcpQuantDraft.size || pcpQuantSalvando) return;
   const chavesComValor = [...pcpQuantDraft.entries()].filter(([,v]) => v !== "");
-  if(!chavesComValor.length){ showAlert("Nenhum valor novo marcado — \"Atualizar quantidade do contrato\" não apaga quantidade contratada, só grava números novos."); return; }
+  if(!chavesComValor.length){ showAlert("Nenhum valor novo marcado — \"Atualizar contrato\" não apaga quantidade contratada, só grava números novos."); return; }
   if(!confirm(`Isso vai alterar a quantidade CONTRATADA (a base usada em faturamento e nas próximas semanas, não só esta) em ${chavesComValor.length} combinação(ões) de cliente/dia marcadas nesta tabela. Confirma?`)) return;
   pcpQuantSalvando = true; renderPCP();
   try{
@@ -21772,8 +21778,8 @@ function pcpQuantHtml(unidadeFiltro, semana, diasSel, clienteFiltro){
       </table>
     </div>
     <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:14px;">
-      <button class="btn small primary" id="pcp-quant-salvar-semana" ${(!podeAjustarSemana || !pcpQuantDraft.size || pcpQuantSalvando) ? "disabled" : ""}>Ajustar só esta semana (${pcpQuantDraft.size} pendente${pcpQuantDraft.size===1?"":"s"})</button>
-      ${podeAtualizarContrato ? `<button class="btn small ghost" id="pcp-quant-atualizar-contrato" ${(!pcpQuantDraft.size || pcpQuantSalvando) ? "disabled" : ""}>Atualizar quantidade do contrato</button>` : ""}
+      <button class="btn small primary" id="pcp-quant-salvar-semana" ${(!podeAjustarSemana || !pcpQuantDraft.size || pcpQuantSalvando) ? "disabled" : ""}>Salvar ajuste (${pcpQuantDraft.size} pendente${pcpQuantDraft.size===1?"":"s"})</button>
+      ${podeAtualizarContrato ? `<button class="btn small ghost" id="pcp-quant-atualizar-contrato" ${(!pcpQuantDraft.size || pcpQuantSalvando) ? "disabled" : ""}>Atualizar contrato</button>` : ""}
       ${pcpQuantDraft.size ? `<button class="btn small ghost" id="pcp-quant-descartar">Descartar alterações</button>` : ""}
     </div>`;
 }
