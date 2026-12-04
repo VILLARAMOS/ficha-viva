@@ -2354,7 +2354,16 @@ async function loadCafeConfig(){
 
 /* ---- contratos ---- */
 let catalogoItens = new Map();   // id -> {ordem, nome, categoria, tipo_custo, ficha_id, custo_unitario, multiplicador, ativo}
-let contratos = new Map();       // id -> {nome_cliente, ativo, modelo_faturamento, valor_fixo_mensal, unidade, data_inicio, data_fim, cardapio_refeicao_num, cardapio_marmita_num, marmita_especial_ativo, cardapio_marmita_especial_num, cardapio_cafe_num, cafe_especial_ativo, cardapio_cafe_especial_num, observacoes, ...}
+let contratos = new Map();       // id -> {nome_cliente, ativo, modelo_faturamento, valor_fixo_mensal, unidade, data_inicio, data_fim, cardapio_refeicao_num, cardapio_marmita_num, marmita_especial_ativo, cardapio_marmita_especial_num, cardapio_cafe_num, cafe_especial_ativo, cardapio_cafe_especial_num, observacoes, ...} — NUNCA inclui eh_extra_pcp=true (ver contratosExtrasPcp)
+// "contratos" sintéticos de PCP (04/12/2026, pedido do Marcelo: "Extra almoço/jantar/ceia", buffer de
+// atendimento de fim de semana sem contrato cadastrado) — eh_extra_pcp=true na tabela `contratos`, mas
+// carregados num Map À PARTE de propósito: nenhum código que já existia (Contratos/cadastro, Faturamento,
+// Vendas, Painel/CMV, Romaneio) foi alterado pra "excluir" isso — em vez disso, esses registros nunca
+// entram no Map `contratos` normal, então código que não foi tocado continua simplesmente sem saber que
+// eles existem. Só pcpCalcularDia (Produção), pcpCalcularRequisicaoDia (Açougue/Requisição do estoque) e
+// os paineis Matriz/Filial de Produção/Açougue/Requisição/Quantidade de atendimento/Compras foram
+// atualizados pra somar os dois Maps (ver contratosComExtrasPcp) — é lá, e só lá, que o extra aparece.
+let contratosExtrasPcp = new Map();
 let contratoItens = new Map();   // id -> {contrato_id, catalogo_item_id, nome_customizado, preco_venda, quantidade_minima, ordem}
 
 async function loadCatalogoItens(){
@@ -2371,8 +2380,26 @@ async function loadContratos(){
   const tabela = temAcesso('contratos', 'leitura') ? 'contratos' : 'contratos_operacional';
   const { data, error } = await sb.from(tabela).select('*').order('nome_cliente');
   contratos = new Map();
+  contratosExtrasPcp = new Map();
   if (error){ showAlert('Erro ao carregar contratos: ' + error.message); return; }
-  (data || []).forEach(row => { const { id, ...rest } = row; contratos.set(id, rest); });
+  // 04/12/2026: split por eh_extra_pcp — ver comentário acima de contratosExtrasPcp. A view
+  // contratos_operacional já expõe essa coluna, então o split funciona igual pra quem carrega por ela.
+  (data || []).forEach(row => { const { id, ...rest } = row; (rest.eh_extra_pcp ? contratosExtrasPcp : contratos).set(id, rest); });
+}
+// união dos clientes reais com os "extras" de PCP — usar só onde o buffer de fim de semana deve aparecer
+// (Produção, Açougue, Requisição do estoque, Compras, Quantidade de atendimento). Em todo o resto do
+// sistema, continuar usando `contratos` sozinho (é o que já acontecia antes desta mudança).
+function contratosComExtrasPcp(){
+  return [...contratos.entries(), ...contratosExtrasPcp.entries()];
+}
+// lookup por id que enxerga os dois Maps — necessário porque quantidadePrevista() (a função usada por
+// TODO o PCP e Compras pra ler a quantidade do dia) busca o contrato por `contratos.get(contratoId)`;
+// sem isso, um contratoId de "Extra almoço/jantar/ceia" (que vive em contratosExtrasPcp, não em
+// contratos) sempre voltaria undefined ali, contratoVigenteNoDia(undefined,...) daria falso, e
+// quantidadePrevista voltaria 0 pra sempre — quebrando silenciosamente todo o mecanismo. Usar só nos
+// pontos que precisam resolver um id que pode ser de um "contrato" extra (ver contratosComExtrasPcp).
+function contratoOuExtra(contratoId){
+  return contratos.get(contratoId) || contratosExtrasPcp.get(contratoId);
 }
 
 async function loadContratoItens(){
@@ -11037,7 +11064,9 @@ async function pcpAplicarAjusteAutoContrato(contratoId, ajustes){
   }
 }
 function quantidadePrevista(contratoId, produtoId, dia, semana){
-  if(!contratoVigenteNoDia(contratos.get(contratoId), semana, dia)) return 0;
+  // contratoOuExtra() (não contratos.get) — contratoId pode ser um dos "contratos" de Extra almoço/
+  // jantar/ceia (04/12/2026), que vive em contratosExtrasPcp, não em contratos. Ver contratoOuExtra.
+  if(!contratoVigenteNoDia(contratoOuExtra(contratoId), semana, dia)) return 0;
   const doc = previsaoCompra.get(`${contratoId}|${semana}|${dia}`);
   const item = doc && (doc.itens||[]).find(it => it.produto_id === produtoId);
   if(item && item.quantidade_ajustada !== null && item.quantidade_ajustada !== undefined) return item.quantidade_ajustada;
@@ -11675,9 +11704,11 @@ function renderListaCompraResultado(semana, contratoIds, totaisOverrideScale, ca
   const porUnidadeInsumo = new Map(); // insumo_id -> {matriz: kg, filial: kg}
   const demandaPorDiaInsumo = new Map(); // insumo_id -> Map(dia -> {matriz, filial}) — base p/ abate de estoque dia a dia
   let temAjusteTotalIgnorado = false; // algum ajuste de total digitado não tinha base nos clientes selecionados pra ratear
-  const nClientesCafeTerc = contratoIds.filter(id => contratos.get(id)?.cafe_terceirizado).length;
+  // contratoOuExtra() — contratoIds pode incluir o "contrato" de Extra almoço/jantar/ceia (04/12/2026),
+  // selecionável aqui como mais um cliente (ver renderComprasLista/contratosAtivos).
+  const nClientesCafeTerc = contratoIds.filter(id => contratoOuExtra(id)?.cafe_terceirizado).length;
   contratoIds.forEach(id => {
-    const ct = contratos.get(id);
+    const ct = contratoOuExtra(id);
     if(!ct) return;
     const itensContrato = itensComprasDoContrato(ct, id); // refeição + café (se não for 100% terceirizado)
     const un = ct.unidade === "filial" ? "filial" : "matriz";
@@ -11942,7 +11973,7 @@ function renderSugestoesPedido(semana, linhas){
 function cardapiosUsadosDeContratos(contratoIds){
   const cardapiosUsadosMap = new Map(); // "grupo|num" -> {grupo, num}
   contratoIds.forEach(id => {
-    const ct = contratos.get(id);
+    const ct = contratoOuExtra(id); // pode ser o "contrato" de Extra almoço/jantar/ceia (04/12/2026)
     if(!ct) return;
     const add = (grupo, num) => { if(num != null) cardapiosUsadosMap.set(`${grupo}|${num}`, {grupo, num}); };
     add("refeicao", ct.cardapio_refeicao_num);
@@ -11987,7 +12018,7 @@ function imprimirListaCompra(semana, contratoIds, linhas, totalPorDia, totCusto)
   if(!w){ showAlert("O navegador bloqueou a janela de impressão. Permita pop-ups para imprimir."); return; }
 
   const clientesInfo = contratoIds.map(id => {
-    const ct = contratos.get(id);
+    const ct = contratoOuExtra(id); // pode ser o "contrato" de Extra almoço/jantar/ceia (04/12/2026)
     if(!ct) return null;
     const itensContrato = itensRefeicaoDoContrato(id);
     let totalRefeicoes = 0;
@@ -12069,7 +12100,10 @@ function imprimirListaCompra(semana, contratoIds, linhas, totalPorDia, totCusto)
 }
 
 function renderComprasLista(content, tabsHtml, wireTabs){
-  const contratosAtivos = [...contratos.entries()].filter(([,c]) => c.ativo).sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente)));
+  // 04/12/2026: contratosComExtrasPcp() em vez de contratos.entries() — "Extra almoço/jantar/ceia" entra
+  // como mais um "cliente" marcável aqui, igual qualquer outro, pra puxar pro pedido da semana a
+  // quantidade extra que foi lançada na Quantidade de atendimento.
+  const contratosAtivos = contratosComExtrasPcp().filter(([,c]) => c.ativo).sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente)));
   const idsTodos = contratosAtivos.map(([id]) => id);
 
   const semanasBase = semanasDisponiveisVendas();
@@ -12095,7 +12129,7 @@ function renderComprasLista(content, tabsHtml, wireTabs){
   else if(ehTodos) rotuloSel = "Grupo inteiro";
   else if(comprasMesmoConjunto(selIds, idsMatriz)) rotuloSel = "Matriz";
   else if(comprasMesmoConjunto(selIds, idsFilial)) rotuloSel = "Filial";
-  else if(selIds.length === 1) rotuloSel = contratos.get(selIds[0]).nome_cliente;
+  else if(selIds.length === 1) rotuloSel = contratoOuExtra(selIds[0])?.nome_cliente || "1 cliente"; // contratoOuExtra: selIds[0] pode ser o "contrato" de Extra almoço/jantar/ceia (04/12/2026)
   else rotuloSel = "Seleção personalizada";
 
   const nPend = comprasPendCount();
@@ -15517,7 +15551,9 @@ function pcpCalcularDia(semana, dia, unidadeFiltro, servicosFiltro, clienteFiltr
     avisos.push({ tipo: "warn", txt: `Composição completa "${t.nome}" sem ficha definida nesta semana — se for escolhida no PCP, entra com custo R$0. Defina em Cardápio ou na aba Substituições.` });
   });
 
-  [...contratos.entries()]
+  // 04/12/2026: contratosComExtrasPcp() em vez de contratos.entries() — soma o buffer de "Extra
+  // almoço/jantar/ceia" de PCP junto com os clientes reais (ver comentário em contratosExtrasPcp).
+  contratosComExtrasPcp()
     .filter(([, ct]) => ct.ativo !== false)
     .filter(([, ct]) => !unidadeFiltro || unidadeFiltro === "todos" || ct.unidade === unidadeFiltro)
     .filter(([contratoId]) => !clienteFiltro || clienteFiltro.has(contratoId))
@@ -15731,7 +15767,10 @@ function pcpCalcularRequisicaoDia(semana, dia, unidadeFiltro, coletor, servicosF
   // adiciona depois (essa roda fora do loop de item, sem turno — de propósito, ver comentário lá).
   const porTurnoBuckets = new Map();
 
-  [...contratos.entries()]
+  // 04/12/2026: contratosComExtrasPcp() em vez de contratos.entries() — mesma razão de pcpCalcularDia
+  // acima: soma o buffer de "Extra almoço/jantar/ceia" na Requisição do estoque e no Açougue (as duas
+  // áreas que usam este motor), sem tocar em nenhum outro consumidor de `contratos`.
+  contratosComExtrasPcp()
     .filter(([, ct]) => ct.ativo !== false)
     .filter(([, ct]) => !unidadeFiltro || unidadeFiltro === "todos" || ct.unidade === unidadeFiltro)
     .filter(([contratoId]) => !clienteFiltro || clienteFiltro.has(contratoId))
@@ -21810,14 +21849,21 @@ async function renderPCP(){
   // Filial, nunca as duas — em "Ambas" essa seleção não se aplica, mesma fronteira que já existia pra
   // impressão). `prodClienteFiltro` vai sempre como um Set concreto pro pcpCalcularDia (nunca null), pra
   // não precisar sincronizar pcpProdClientesSel contra ids de uma unidade antiga depois de trocar a aba.
+  // 04/12/2026: contratosComExtrasPcp() em vez de contratos.entries() — CRÍTICO: é daqui que vem
+  // prodIdsTodos/prodSelIds/prodClienteFiltro (a seleção que de fato chega em pcpCalcularDia). Só corrigir
+  // contratosMatrizProd/contratosFilialProd (painel visual) não bastaria — o cliente extra apareceria como
+  // chip marcável, mas marcar não faria efeito nenhum na tabela calculada, porque o Set de ids "todos" que
+  // valida a seleção não o conheceria.
   const prodContratosUnidade = ehProducao && !ehProducaoAmbas
-    ? [...contratos.entries()].filter(([, c]) => c.ativo !== false && c.unidade === unidadeFiltro).sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente)))
+    ? contratosComExtrasPcp().filter(([, c]) => c.ativo !== false && c.unidade === unidadeFiltro).sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente)))
     : [];
   // 10/11/2026: listas completas por unidade (não só a ativa) — o painel Clientes passou a expor Matriz e
   // Filial sempre, cada uma na sua caixa (pedido do Marcelo, mesmo padrão grid2 de Compras); a caixa da
   // unidade que não está selecionada aparece só informativa (chips desabilitados).
-  const contratosMatrizProd = ehProducao && !ehProducaoAmbas ? [...contratos.entries()].filter(([, c]) => c.ativo !== false && c.unidade === "matriz").sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente))) : [];
-  const contratosFilialProd = ehProducao && !ehProducaoAmbas ? [...contratos.entries()].filter(([, c]) => c.ativo !== false && c.unidade === "filial").sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente))) : [];
+  // 04/12/2026: contratosComExtrasPcp() em vez de contratos.entries() — "Extra almoço/jantar/ceia" entra
+  // como mais um cliente selecionável no painel Matriz/Filial da Produção (ver contratosExtrasPcp).
+  const contratosMatrizProd = ehProducao && !ehProducaoAmbas ? contratosComExtrasPcp().filter(([, c]) => c.ativo !== false && c.unidade === "matriz").sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente))) : [];
+  const contratosFilialProd = ehProducao && !ehProducaoAmbas ? contratosComExtrasPcp().filter(([, c]) => c.ativo !== false && c.unidade === "filial").sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente))) : [];
   const idsMatrizProd = contratosMatrizProd.map(([id]) => id);
   const idsFilialProd = contratosFilialProd.map(([id]) => id);
   const prodIdsTodos = prodContratosUnidade.map(([id]) => id);
@@ -21863,8 +21909,10 @@ async function renderPCP(){
   // marcados (mesmo critério do Açougue), porque sempre foi assim nesta aba (nenhum dia nunca esteve
   // escondido — os checkboxes só decidem o que entra em imprimir/baixa, nunca o que é exibido).
   if(ehEstoque && !pcpReqDiasSel.size) DIAS_ORDEM.forEach(d => pcpReqDiasSel.add(d));
-  const reqContratosMatriz = ehEstoque ? [...contratos.entries()].filter(([, c]) => c.ativo !== false && c.unidade === "matriz").sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente))) : [];
-  const reqContratosFilial = ehEstoque ? [...contratos.entries()].filter(([, c]) => c.ativo !== false && c.unidade === "filial").sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente))) : [];
+  // 04/12/2026: contratosComExtrasPcp() em vez de contratos.entries() — "Extra almoço/jantar/ceia" entra
+  // como mais um cliente selecionável no painel Matriz/Filial da Requisição do estoque.
+  const reqContratosMatriz = ehEstoque ? contratosComExtrasPcp().filter(([, c]) => c.ativo !== false && c.unidade === "matriz").sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente))) : [];
+  const reqContratosFilial = ehEstoque ? contratosComExtrasPcp().filter(([, c]) => c.ativo !== false && c.unidade === "filial").sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente))) : [];
   const reqIdsMatriz = reqContratosMatriz.map(([id]) => id);
   const reqIdsFilial = reqContratosFilial.map(([id]) => id);
   const reqIdsUnidade = !unidadeFiltro || unidadeFiltro === "todos" ? [...reqIdsMatriz, ...reqIdsFilial] : (unidadeFiltro === "matriz" ? reqIdsMatriz : reqIdsFilial);
@@ -21874,8 +21922,10 @@ async function renderPCP(){
   // igual as outras abas" — ver pcpQuantFiltrosHtml). Mesma semeadura da Requisição do estoque acima (abre
   // com os 7 dias marcados, pra não mudar o que a tabela já mostrava antes pra quem nunca tocou no painel).
   if(ehQuantidades && !pcpQuantDiasSel.size) DIAS_ORDEM.forEach(d => pcpQuantDiasSel.add(d));
-  const quantContratosMatriz = ehQuantidades ? [...contratos.entries()].filter(([, c]) => c.ativo !== false && c.unidade === "matriz").sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente))) : [];
-  const quantContratosFilial = ehQuantidades ? [...contratos.entries()].filter(([, c]) => c.ativo !== false && c.unidade === "filial").sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente))) : [];
+  // 04/12/2026: contratosComExtrasPcp() em vez de contratos.entries() — "Extra almoço/jantar/ceia" entra
+  // como mais uma linha editável na própria Quantidade de atendimento (é aqui que a quantidade é digitada).
+  const quantContratosMatriz = ehQuantidades ? contratosComExtrasPcp().filter(([, c]) => c.ativo !== false && c.unidade === "matriz").sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente))) : [];
+  const quantContratosFilial = ehQuantidades ? contratosComExtrasPcp().filter(([, c]) => c.ativo !== false && c.unidade === "filial").sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente))) : [];
   const quantIdsMatriz = quantContratosMatriz.map(([id]) => id);
   const quantIdsFilial = quantContratosFilial.map(([id]) => id);
   const quantIdsUnidade = !unidadeFiltro || unidadeFiltro === "todos" ? [...quantIdsMatriz, ...quantIdsFilial] : (unidadeFiltro === "matriz" ? quantIdsMatriz : quantIdsFilial);
@@ -21902,8 +21952,10 @@ async function renderPCP(){
   // do topo (pcpDiaSel).
   if(ehRomaneio && !pcpRomaneioDiasSel.size) pcpRomaneioDiasSel.add(pcpDiaSel);
   const romaneioDiasAtivos = DIAS_ORDEM.filter(d => pcpRomaneioDiasSel.has(d));
-  const acgContratosMatriz = ehAcougue ? [...contratos.entries()].filter(([, c]) => c.ativo !== false && c.unidade === "matriz").sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente))) : [];
-  const acgContratosFilial = ehAcougue ? [...contratos.entries()].filter(([, c]) => c.ativo !== false && c.unidade === "filial").sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente))) : [];
+  // 04/12/2026: contratosComExtrasPcp() em vez de contratos.entries() — "Extra almoço/jantar/ceia" entra
+  // como mais um cliente selecionável no painel Matriz/Filial do Açougue.
+  const acgContratosMatriz = ehAcougue ? contratosComExtrasPcp().filter(([, c]) => c.ativo !== false && c.unidade === "matriz").sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente))) : [];
+  const acgContratosFilial = ehAcougue ? contratosComExtrasPcp().filter(([, c]) => c.ativo !== false && c.unidade === "filial").sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente))) : [];
   const acgIdsMatriz = acgContratosMatriz.map(([id]) => id);
   const acgIdsFilial = acgContratosFilial.map(([id]) => id);
   const acgIdsUnidade = !unidadeFiltro || unidadeFiltro === "todos" ? [...acgIdsMatriz, ...acgIdsFilial] : (unidadeFiltro === "matriz" ? acgIdsMatriz : acgIdsFilial);
@@ -22310,7 +22362,7 @@ async function renderPCP(){
       // Produção da cozinha, Matriz OU Filial (10/11/2026) — painel de Clientes + "Gerar tabela" (padrão
       // de Compras): a tabela só aparece/imprime depois do 1º clique em Gerar; a partir daí fica reativa a
       // qualquer mudança de dia/cliente/atendimento, igual comprasListaGerada já faz em Compras.
-      const prodRotuloCli = pcpProdClientesSel === null ? "Grupo inteiro" : (prodSelIds.length === prodIdsTodos.length ? "Grupo inteiro" : (prodSelIds.length === 1 ? (contratos.get(prodSelIds[0])?.nome_cliente || "1 cliente") : (prodSelIds.length ? "Seleção personalizada" : "Nenhum cliente")));
+      const prodRotuloCli = pcpProdClientesSel === null ? "Grupo inteiro" : (prodSelIds.length === prodIdsTodos.length ? "Grupo inteiro" : (prodSelIds.length === 1 ? (contratoOuExtra(prodSelIds[0])?.nome_cliente || "1 cliente") : (prodSelIds.length ? "Seleção personalizada" : "Nenhum cliente")));
       // "Dias da semana" ganhou painel próprio (10/11/2026, mesmo padrão do card de Compras — título +
       // contagem à direita, texto explicativo, chips) em vez de ficar junto com Unidade/Semana/Atendimento
       // na barra de filtros do topo; mantém o id pcp-dia-tabs (o wiring de clique é o mesmo de sempre).
