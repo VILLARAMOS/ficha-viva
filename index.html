@@ -16433,6 +16433,17 @@ let pcpReqDiasSel = new Set();
 // (pcpBaixarReqUnidades/pcpBaixarDiaServido continuam somando o dia inteiro, de propósito — baixar só a
 // parcela dos clientes marcados na tela deixaria o estoque desalinhado do que de fato saiu da cozinha).
 let pcpReqClientesSel = null;
+// Painel "Dias da semana" + "Clientes" da Quantidade de atendimento (04/12/2026, pedido do Marcelo: "mesmo
+// painel das outras abas, pra não precisar escanear a semana inteira quando só quer ajustar um dia/cliente
+// específico, ex. extra de fim de semana") — mesmo padrão de pcpReqDiasSel/pcpReqClientesSel: SEM "Gerar
+// tabela" (recalcula na hora, é filtro de exibição em cima de dado já calculado, não cálculo pesado).
+// Diferente da Requisição do estoque (que sempre mostra os 7 dias, só filtra o que entra numa ação em
+// lote): aqui "Dias da semana" ESCONDE de verdade as colunas dos dias não marcados, porque o objetivo é
+// reduzir o que a pessoa precisa escanear na tabela, não decidir o que entra numa ação. Abre com os 7 dias
+// marcados (mesma semeadura do Açougue/Requisição), pra não mudar o que já aparecia antes pra quem nunca
+// tocou no painel.
+let pcpQuantDiasSel = new Set();
+let pcpQuantClientesSel = null;
 // 11/11/2026 (pedido do Marcelo, "layout igual Produção da cozinha"): pcpAcgDiasSel passou a ter DUPLO
 // papel — além de decidir em quais dias as ações (baixa/imprimir/etiquetas) atuam (como já era), agora
 // também decide QUAIS dias ganham painel no Preparo da semana (antes sempre mostrava os 7 dias, inclusive
@@ -21627,10 +21638,67 @@ async function pcpQuantAtualizarContrato(){
     pcpQuantSalvando = false; renderPCP();
   }
 }
-function pcpQuantHtml(unidadeFiltro, semana){
+// Painel "Dias da semana" + "Clientes" da Quantidade de atendimento (04/12/2026, pedido do Marcelo: "layout
+// igual às outras abas, pra poder filtrar um dia/cliente específico sem escanear a semana inteira, ex. pra
+// ajustar só o fim de semana numa quinta de tarde") — mesmo visual de pcpReqFiltrosHtml/pcpConfFiltrosHtml,
+// SEM "Gerar tabela" (mesma decisão já tomada pra Requisição do estoque: a tabela é um filtro de exibição
+// em cima de dado já calculado, recalcula na hora). Diferente da Requisição do estoque: aqui "Dias da
+// semana" esconde de verdade as colunas dos dias não marcados (ver pcpQuantHtml) — o objetivo é reduzir o
+// que a pessoa precisa escanear, não decidir o que entra numa ação em lote.
+function pcpQuantFiltrosHtml(diasSelState, contratosMatriz, contratosFilial, idsMatriz, idsFilial, clienteFiltro, idsUnidade, clientesSelRaw, unidadeFiltro){
+  const diasPanel = `
+  <div class="panel" style="margin-bottom:14px;">
+    <div class="panel-head">
+      <h3>Dias da semana</h3>
+      <span class="hint">${diasSelState.size} de ${DIAS_ORDEM.length}</span>
+    </div>
+    <div class="panel-body">
+      <div class="footnote" style="margin:0 0 10px;">Marque os dias que entram na tabela abaixo — pode marcar mais de um; desmarcar some com a coluna, não com o valor já salvo.</div>
+      <div class="kk-dias-chips" style="flex-wrap:wrap;">
+        ${DIAS_ORDEM.map(d => `<button type="button" class="chip-dia pcp-quantdia-chip ${diasSelState.has(d)?"on":""}" data-dia="${d}">${DIA_LABEL[d]}</button>`).join("")}
+      </div>
+    </div>
+  </div>`;
+  const grupoClientesHtml = (titulo, lista, unidadeKey) => {
+    const ativa = !unidadeFiltro || unidadeFiltro === unidadeKey;
+    return `<div class="grid2-box ${ativa?"":"grid2-box-dim"}">
+      <div class="footnote" style="margin:0 0 8px; font-weight:600; display:flex; justify-content:space-between; align-items:center;">
+        <span>${escapeHtml(titulo)} (${lista.length})</span>
+        ${ativa ? `<span class="hint" style="margin:0;">${lista.filter(([id]) => clienteFiltro.has(id)).length} de ${lista.length} selecionados</span>` : `<span class="hint" style="margin:0;">não selecionada</span>`}
+      </div>
+      ${lista.length ? `<div class="kk-dias-chips" style="flex-wrap:wrap;">
+        ${lista.map(([id,c]) => `<button type="button" class="chip-dia ${ativa?"pcp-quant-cli-chip":""} ${ativa && clienteFiltro.has(id)?"on":""}" data-id="${id}" ${ativa?"":"disabled"}>${escapeHtml(c.nome_cliente)}</button>`).join("")}
+      </div>` : `<div class="footnote">Nenhum contrato ativo.</div>`}
+    </div>`;
+  };
+  const clientesPanel = `
+  <div class="panel" style="margin-bottom:14px;">
+    <div class="panel-head">
+      <h3>Clientes</h3>
+      <span class="hint">${clienteFiltro.size} de ${idsUnidade.length}</span>
+    </div>
+    <div class="panel-body">
+      <div class="footnote" style="margin:0 0 10px;">Filtra quais linhas aparecem na tabela abaixo.</div>
+      <div class="kk-dias-chips" style="margin-bottom:10px; flex-wrap:wrap; align-items:center;">
+        <button type="button" class="chip-dia ${!unidadeFiltro||unidadeFiltro==="todos"?"on":""}" data-quant-atalho="todos">Grupo inteiro (${idsMatriz.length + idsFilial.length})</button>
+        <button type="button" class="chip-dia ${unidadeFiltro==="matriz"?"on":""}" data-quant-atalho="matriz">Matriz (${idsMatriz.length})</button>
+        <button type="button" class="chip-dia ${unidadeFiltro==="filial"?"on":""}" data-quant-atalho="filial">Filial (${idsFilial.length})</button>
+        <button type="button" class="btn small ghost" id="pcp-quant-cli-limpar" ${clientesSelRaw===null?"disabled":""} style="margin-left:6px;">Limpar seleção</button>
+      </div>
+      <div class="grid2">
+        ${grupoClientesHtml("Matriz", contratosMatriz, "matriz")}
+        ${grupoClientesHtml("Filial", contratosFilial, "filial")}
+      </div>
+    </div>
+  </div>`;
+  return diasPanel + clientesPanel;
+}
+function pcpQuantHtml(unidadeFiltro, semana, diasSel, clienteFiltro){
+  const diasAtivos = DIAS_ORDEM.filter(d => diasSel.has(d));
   const clientes = [...contratos.entries()]
     .filter(([, ct]) => ct.ativo !== false)
     .filter(([, ct]) => !unidadeFiltro || unidadeFiltro === "todos" || ct.unidade === unidadeFiltro)
+    .filter(([id]) => clienteFiltro.has(id))
     .sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente)));
   // 1 linha por cliente×turno (ver comentário no topo do bloco) — cliente sem nenhum item de produção
   // (ex. só café) some da tabela, igual já acontecia antes (pcpQuantItensContrato vazio não tinha o que
@@ -21641,12 +21709,15 @@ function pcpQuantHtml(unidadeFiltro, semana){
   const podeAtualizarContrato = temAcesso('contratos', 'completo');
   const avisoPermissao = (!podeAjustarSemana && !podeAtualizarContrato)
     ? `<div class="footnote" style="margin-bottom:10px; color:var(--warning, #b58105);">Seu acesso não inclui gravar em Compras nem em Contratos — a tabela abaixo é só de consulta pra você.</div>` : "";
+  const cabecalho = `<div class="footnote" style="margin:0 0 12px;">Quantidade de atendimento prevista por cliente e turno (almoço/jantar/ceia), dia a dia, pra ${escapeHtml(rotuloSemana(semana))}. Editar aqui muda a mesma projeção usada em toda a aba PCP (mesmo número de "pessoas" de Produção/Volume por cliente/Açougue etc.) — cada linha ajusta só o atendimento que ela representa.</div>${avisoPermissao}`;
+  // 04/12/2026: painel "Dias da semana" acima decide as colunas — sem nenhum dia marcado não tem o que
+  // desenhar (nunca mostra os 7 por padrão nesse caso, igual Produção da cozinha quando ninguém marcou dia).
+  if(!diasAtivos.length) return `${cabecalho}<div class="empty-state">Marque pelo menos 1 dia da semana acima pra ver a tabela.</div>`;
   return `
-    <div class="footnote" style="margin:0 0 12px;">Quantidade de atendimento prevista por cliente e turno (almoço/jantar/ceia), dia a dia, pra ${escapeHtml(rotuloSemana(semana))}. Editar aqui muda a mesma projeção usada em toda a aba PCP (mesmo número de "pessoas" de Produção/Volume por cliente/Açougue etc.) — cada linha ajusta só o atendimento que ela representa.</div>
-    ${avisoPermissao}
+    ${cabecalho}
     <div class="table-wrap">
       <table class="pcp-quant-table">
-        <thead><tr><th>Cliente / turno</th>${DIAS_ORDEM.map(d => `<th style="text-align:center;">${DIA_LABEL[d].slice(0,3)}</th>`).join("")}</tr></thead>
+        <thead><tr><th>Cliente / turno</th>${diasAtivos.map(d => `<th style="text-align:center;">${DIA_LABEL[d].slice(0,3)}</th>`).join("")}</tr></thead>
         <tbody>
           ${linhas.length ? linhas.map((l,i) => {
             // começo de um novo cliente (depois do primeiro) ganha uma borda mais forte em cima, só pra
@@ -21655,9 +21726,9 @@ function pcpQuantHtml(unidadeFiltro, semana){
             return `
             <tr ${novoCliente ? `style="border-top:2px solid var(--border-strong, #ccc);"` : ""}>
               <td class="name-cell">${escapeHtml(l.ct.nome_cliente)} <span class="footnote" style="margin:0;">— ${escapeHtml(l.turno.nome)}</span></td>
-              ${DIAS_ORDEM.map(d => `<td style="text-align:center;"><input type="number" min="0" step="1" class="pcp-quant-input" style="width:64px; text-align:center;" data-pcp-quant-id="${l.id}" data-pcp-quant-turno="${l.turno.id}" data-pcp-quant-dia="${d}" value="${pcpQuantValorExibido(l.id, l.turno.id, d, semana)}" ${podeAjustarSemana ? "" : "disabled"}></td>`).join("")}
+              ${diasAtivos.map(d => `<td style="text-align:center;"><input type="number" min="0" step="1" class="pcp-quant-input" style="width:64px; text-align:center;" data-pcp-quant-id="${l.id}" data-pcp-quant-turno="${l.turno.id}" data-pcp-quant-dia="${d}" value="${pcpQuantValorExibido(l.id, l.turno.id, d, semana)}" ${podeAjustarSemana ? "" : "disabled"}></td>`).join("")}
             </tr>`;
-          }).join("") : `<tr><td colspan="8" class="empty-state">Nenhum contrato ativo para esta unidade.</td></tr>`}
+          }).join("") : `<tr><td colspan="${diasAtivos.length + 1}" class="empty-state">Nenhum cliente selecionado para esta unidade/filtro.</td></tr>`}
         </tbody>
       </table>
     </div>
@@ -21799,6 +21870,17 @@ async function renderPCP(){
   const reqIdsUnidade = !unidadeFiltro || unidadeFiltro === "todos" ? [...reqIdsMatriz, ...reqIdsFilial] : (unidadeFiltro === "matriz" ? reqIdsMatriz : reqIdsFilial);
   const reqSelIds = pcpReqClientesSel === null ? reqIdsUnidade : reqIdsUnidade.filter(id => pcpReqClientesSel.has(id));
   const reqClienteFiltro = new Set(reqSelIds);
+  // Painel "Dias da semana"/"Clientes" da Quantidade de atendimento (04/12/2026, pedido do Marcelo: "painel
+  // igual as outras abas" — ver pcpQuantFiltrosHtml). Mesma semeadura da Requisição do estoque acima (abre
+  // com os 7 dias marcados, pra não mudar o que a tabela já mostrava antes pra quem nunca tocou no painel).
+  if(ehQuantidades && !pcpQuantDiasSel.size) DIAS_ORDEM.forEach(d => pcpQuantDiasSel.add(d));
+  const quantContratosMatriz = ehQuantidades ? [...contratos.entries()].filter(([, c]) => c.ativo !== false && c.unidade === "matriz").sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente))) : [];
+  const quantContratosFilial = ehQuantidades ? [...contratos.entries()].filter(([, c]) => c.ativo !== false && c.unidade === "filial").sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente))) : [];
+  const quantIdsMatriz = quantContratosMatriz.map(([id]) => id);
+  const quantIdsFilial = quantContratosFilial.map(([id]) => id);
+  const quantIdsUnidade = !unidadeFiltro || unidadeFiltro === "todos" ? [...quantIdsMatriz, ...quantIdsFilial] : (unidadeFiltro === "matriz" ? quantIdsMatriz : quantIdsFilial);
+  const quantSelIds = pcpQuantClientesSel === null ? quantIdsUnidade : quantIdsUnidade.filter(id => pcpQuantClientesSel.has(id));
+  const quantClienteFiltro = new Set(quantSelIds);
   // 11/11/2026, pedido do Marcelo ("layout igual Produção da cozinha ... dias ... clientes"): painéis "Dias
   // da semana"/"Clientes" do Açougue — mesma semeadura/mesmo cálculo de Ajustes do dia (ver ajustesIdsUnidade/
   // ajustesClienteFiltro acima). O Mapa da semana (mapaSemana, logo abaixo) NUNCA usa esses filtros — continua
@@ -22139,7 +22221,8 @@ async function renderPCP(){
       const quantidadesHtml = `<div class="panel-head" style="margin:24px 0 10px; border:none;"><h3><i class="ico" data-lucide="clipboard-list"></i>Quantidades a enviar (por cliente)</h3></div>${ajustesBlocos}`;
       return diasPanelAjustes + clientesPanelAjustes + kpiPainel + gramagemHtml + quantidadesHtml;
     })()) : ehQuantidades ? (
-      pcpQuantHtml(unidadeFiltro, pcpSemanaSel)
+      pcpQuantFiltrosHtml(pcpQuantDiasSel, quantContratosMatriz, quantContratosFilial, quantIdsMatriz, quantIdsFilial, quantClienteFiltro, quantIdsUnidade, pcpQuantClientesSel, unidadeFiltro) +
+      pcpQuantHtml(unidadeFiltro, pcpSemanaSel, pcpQuantDiasSel, quantClienteFiltro)
     ) : ehSalSob ? ((() => {
       // 11/11/2026, pedido do Marcelo ("mesmo padrão de caixas de Substituições"): painel "Dias da semana"
       // (multi-seleção) + painel "Clientes" — os dois copiados quase literalmente de pcpSubstituicoesHtml.
@@ -22331,8 +22414,10 @@ async function renderPCP(){
   // sub-abas do PCP, por isso o elemento pode não existir — wiring defensivo.
   const uniTabs = content.querySelector("#pcp-uni-tabs");
   if(uniTabs) uniTabs.addEventListener("click", e => { const b = e.target.closest("button[data-pcpuni]"); if(!b) return; pcpUnidadeSel = b.dataset.pcpuni; pcpProdClientesSel = null; renderPCP(); });
-  // 23/11/2026: defensivo (como uniTabs acima) — "Quantidade de atendimento" não define nenhum
-  // #pcp-dia-tabs próprio (mostra os 7 dias como colunas da tabela, não precisa de seletor de dia).
+  // 23/11/2026: defensivo (como uniTabs acima). 04/12/2026: "Quantidade de atendimento" ganhou painel
+  // próprio "Dias da semana" (ver pcpQuantFiltrosHtml), mas com classe/binding própria
+  // (.pcp-quantdia-chip, no bloco "if(ehQuantidades)" abaixo) em vez do id #pcp-dia-tabs compartilhado
+  // aqui embaixo — não precisa entrar nesta cadeia delegada.
   const diaTabsEl = content.querySelector("#pcp-dia-tabs");
   if(diaTabsEl) diaTabsEl.addEventListener("click", e => {
     const bProd = e.target.closest("button.pcp-prod-dia-chip");
@@ -22361,6 +22446,30 @@ async function renderPCP(){
   });
   content.querySelector("#pcp-semana").addEventListener("change", e => { pcpSemanaSel = parseInt(e.target.value,10); pcpQuantDraft = new Map(); renderPCP(); });
   if(ehQuantidades){
+    // Painel "Dias da semana"/"Clientes" (04/12/2026, mesmo padrão de pcp-req-cli-chip/data-req-atalho da
+    // Requisição do estoque) — atalho troca a unidade do topo de verdade e some com a seleção individual
+    // (volta pra "Grupo inteiro" da unidade nova); chip e "Limpar seleção" operam só dentro da unidade já
+    // selecionada.
+    content.querySelectorAll(".pcp-quantdia-chip").forEach(b => b.addEventListener("click", () => {
+      const d = b.dataset.dia;
+      if(pcpQuantDiasSel.has(d)) pcpQuantDiasSel.delete(d); else pcpQuantDiasSel.add(d);
+      renderPCP();
+    }));
+    content.querySelectorAll("[data-quant-atalho]").forEach(b => b.addEventListener("click", () => {
+      const k = b.dataset.quantAtalho;
+      pcpUnidadeSel = k === "todos" ? "todos" : k;
+      pcpQuantClientesSel = null;
+      renderPCP();
+    }));
+    content.querySelectorAll(".pcp-quant-cli-chip").forEach(b => b.addEventListener("click", () => {
+      const id = b.dataset.id;
+      const base = pcpQuantClientesSel === null ? new Set(quantIdsUnidade) : new Set(pcpQuantClientesSel);
+      if(base.has(id)) base.delete(id); else base.add(id);
+      pcpQuantClientesSel = base;
+      renderPCP();
+    }));
+    const btnQuantCliLimpar = document.getElementById("pcp-quant-cli-limpar");
+    if(btnQuantCliLimpar) btnQuantCliLimpar.addEventListener("click", () => { pcpQuantClientesSel = null; renderPCP(); });
     content.querySelectorAll(".pcp-quant-input").forEach(inp => inp.addEventListener("change", () => {
       const k = pcpQuantDraftKey(inp.dataset.pcpQuantId, inp.dataset.pcpQuantTurno, inp.dataset.pcpQuantDia);
       const atual = pcpQuantAtual(inp.dataset.pcpQuantId, inp.dataset.pcpQuantTurno, inp.dataset.pcpQuantDia, pcpSemanaSel);
