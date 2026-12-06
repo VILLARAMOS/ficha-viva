@@ -49,8 +49,12 @@ branch tem apenas `2026-11-29/` (parcial, histórico) e `2026-12-06/` (completo)
 
 - `schema/*.json`: um arquivo por categoria de schema, array JSON puro.
 - `tabelas/<nome_da_tabela>.json`: `{"tabela": "<nome>", "linhas": [...]}`, dados completos da tabela.
+- Exceção: `tabelas/historico_alteracoes.json.gz` — a mesma estrutura acima, mas compactada
+  (gzip -9), porque o arquivo bruto (63MB) passava do tamanho recomendado pelo GitHub (50MB).
+  Compactado fica em ~4,7MB. Para ler: `gunzip -k historico_alteracoes.json.gz`.
 
 ## Para restaurar
 
-Cada arquivo é JSON puro e autocontido — não precisa descompactar nada. Para montar o backup completo
-num único JSON (schema + tabelas), basta ler todos os arquivos de `schema/` e `tabelas/` desta pasta.
+Cada arquivo é JSON puro e autocontido (exceto `historico_alteracoes.json.gz`, que precisa de
+`gunzip` antes). Para montar o backup completo num único JSON (schema + tabelas), basta ler todos
+os arquivos de `schema/` e `tabelas/` desta pasta.
