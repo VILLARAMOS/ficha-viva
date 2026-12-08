@@ -21738,6 +21738,37 @@ function pcpQuantFiltrosHtml(diasSelState, contratosMatriz, contratosFilial, ids
   </div>`;
   return diasPanel + clientesPanel;
 }
+// 08/12/2026 (pedido do Marcelo): tabela de totais por dia/turno abaixo da grade de clientes da Quantidade
+// de atendimento — soma, pra cada dia marcado, a quantidade de todas as linhas (clientes×turno já filtrados
+// pelo painel "Dias da semana"/"Clientes" acima) que caem em cada turno (Almoço/Jantar/Ceia). Sempre lê
+// pcpQuantValorExibido (mesma função da grade — já cobre valor salvo ou ainda em rascunho na tela), então
+// reflete em tempo real o que está digitado, sem precisar salvar antes.
+function pcpQuantTotaisHtml(diasAtivos, linhas, semana){
+  if(!linhas.length) return "";
+  const turnos = PCP_TURNOS.slice(1); // Almoço/Jantar/Ceia, mesma ordem já usada na grade acima
+  return `
+    <div class="footnote" style="margin:18px 0 8px;">Total por dia e turno (soma dos dias e clientes selecionados acima):</div>
+    <div class="table-wrap">
+      <table class="pcp-quant-table">
+        <thead><tr><th>Dia</th>${turnos.map(t => `<th style="text-align:center;">${escapeHtml(t.nome)}</th>`).join("")}</tr></thead>
+        <tbody>
+          ${diasAtivos.map(d => {
+            const dataLabel = fmtData(dataDoDia(semana, d));
+            return `
+            <tr>
+              <td class="name-cell">${DIA_LABEL[d].slice(0,3)} - ${dataLabel}</td>
+              ${turnos.map(t => {
+                const total = linhas
+                  .filter(l => l.turno.id === t.id)
+                  .reduce((s, l) => s + (Number(pcpQuantValorExibido(l.id, l.turno.id, d, semana)) || 0), 0);
+                return `<td style="text-align:center;">${total}</td>`;
+              }).join("")}
+            </tr>`;
+          }).join("")}
+        </tbody>
+      </table>
+    </div>`;
+}
 function pcpQuantHtml(unidadeFiltro, semana, diasSel, clienteFiltro){
   const diasAtivos = DIAS_ORDEM.filter(d => diasSel.has(d));
   // 04/12/2026: contratosComExtrasPcp() em vez de contratos.entries() — BUG achado pelo Marcelo: o painel
@@ -21781,6 +21812,7 @@ function pcpQuantHtml(unidadeFiltro, semana, diasSel, clienteFiltro){
         </tbody>
       </table>
     </div>
+    ${pcpQuantTotaisHtml(diasAtivos, linhas, semana)}
     <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:14px;">
       <button class="btn small primary" id="pcp-quant-salvar-semana" ${(!podeAjustarSemana || !pcpQuantDraft.size || pcpQuantSalvando) ? "disabled" : ""}>Salvar ajuste (${pcpQuantDraft.size} pendente${pcpQuantDraft.size===1?"":"s"})</button>
       ${podeAtualizarContrato ? `<button class="btn small ghost" id="pcp-quant-atualizar-contrato" ${(!pcpQuantDraft.size || pcpQuantSalvando) ? "disabled" : ""}>Atualizar contrato</button>` : ""}
