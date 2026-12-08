@@ -10982,17 +10982,24 @@ function quantidadeContratadaDia(contratoId, produtoId, dia){
   const q = ci && ci.quantidade_dia ? ci.quantidade_dia[dia] : null;
   return (q === null || q === undefined || !(q >= 0)) ? null : q;
 }
-// origem única da sugestão: lançado > média (≥2 amostras) > ciclo de 2 meses > média (1 amostra) > contrato
+// origem única da sugestão: lançado > contrato (quantidade por dia já cadastrada) > média (≥2 amostras) >
+// ciclo de 2 meses > média (1 amostra). 08/12/2026, pedido do Marcelo: antes o contrato só entrava como
+// último recurso (sem histórico nenhum), e a sugestão de cada dia variava com o histórico de vendas —
+// agora que a quantidade por dia do contrato foi recalculada a partir da própria média real de venda
+// (seg-sex com 1 valor único, sábado e domingo à parte — ver script de preenchimento de 08/12), ela passa
+// a ser a referência estável contratada: só cai pra média/ciclo quando aquele item ainda não tem
+// quantidade de contrato cadastrada (clientes novos ou itens que nunca foram preenchidos manualmente).
 function origemSugestao(contratoId, produtoId, dia, semana){
   const lancado = vendaLancadaNoDia(contratoId, produtoId, dia, semana);
   if(lancado !== null) return { valor: lancado, origem: "lancado" };
+  const ct = quantidadeContratadaDia(contratoId, produtoId, dia);
+  if(ct !== null) return { valor: ct, origem: "contrato" };
   const mi = mediaHistoricaInfo(contratoId, produtoId, dia, semana);
   if(mi && mi.n >= MEDIA_MIN_AMOSTRAS) return { valor: mi.valor, origem: "media", n: mi.n };
   const ciclo = projecaoCiclo(contratoId, produtoId, dia, semana, 0);
   if(ciclo !== null) return { valor: ciclo, origem: "ciclo" };
   if(mi) return { valor: mi.valor, origem: "media", n: mi.n };
-  const ct = quantidadeContratadaDia(contratoId, produtoId, dia);
-  return { valor: ct, origem: ct !== null ? "contrato" : null };
+  return { valor: null, origem: null };
 }
 function contratoVigenteNoDia(ct, semana, dia){
   if(!ct) return false;
@@ -11103,7 +11110,7 @@ function rotuloOrigemSugestao(origem, n){
   if(origem === "lancado") return "já lançado em Vendas nesta semana";
   if(origem === "media") return `mediana do mês (${n} lançamento${n===1?"":"s"})`;
   if(origem === "ciclo") return "repete o mesmo dia 9 semanas atrás (ciclo de 2 meses)";
-  if(origem === "contrato") return "quantidade contratada por dia (sem histórico ainda)";
+  if(origem === "contrato") return "quantidade contratada por dia (referência fixa do contrato)";
   return "";
 }
 
