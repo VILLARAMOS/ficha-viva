@@ -11082,13 +11082,17 @@ function quantidadePrevista(contratoId, produtoId, dia, semana){
 // Versão para o "Planejado" de RECEITA (Painel/Contratos), não para Compras.
 // Diferença da quantidadePrevista: se o DIA já tem documento de Vendas lançado
 // (vendas.get(contratoId|semana|dia) existe), um item ausente nesse dia conta
-// como 0 vendido — nunca cai na mediana/ciclo/contrato. Só usa a cascata de
-// estimativa (mediana > ciclo > contrato) quando o dia inteiro ainda não foi
+// como 0 vendido — nunca cai no contrato/mediana/ciclo. Só usa a cascata de
+// estimativa (contrato > mediana > ciclo) quando o dia inteiro ainda não foi
 // lançado em Vendas. Isso evita o viés de "venda fantasma" que inflava o
 // Planejado toda vez que um item opcional (café da tarde, extras, lanche,
 // jantar-marmita etc.) simplesmente não era pedido num dia específico — a
 // mediana só olha valores > 0, então um "não vendido" nunca vira 0 nela.
 // Decisão de 05/11/2026 (análise planejado x realizado set/out 2026).
+// 08/12/2026, pedido do Marcelo: igual a origemSugestao — contrato (quantidade por dia, já recalculada a
+// partir da própria média real seg-sex/sábado/domingo) sobe de último recurso pra logo depois do "já
+// lançado nesta semana", antes de mediana/ciclo. Mantém intocada a regra de 05/11 acima (dia já lançado =
+// item ausente conta 0, nunca cai em estimativa nenhuma, contrato incluso).
 function quantidadePlanejadaReceita(contratoId, produtoId, dia, semana){
   if(!contratoVigenteNoDia(contratos.get(contratoId), semana, dia)) return 0;
   const doc = previsaoCompra.get(`${contratoId}|${semana}|${dia}`);
@@ -11098,13 +11102,14 @@ function quantidadePlanejadaReceita(contratoId, produtoId, dia, semana){
     // dia já lançado: item ausente = vendeu 0, não é "ainda não lançado"
     return vendaLancadaNoDia(contratoId, produtoId, dia, semana) || 0;
   }
+  const ct = quantidadeContratadaDia(contratoId, produtoId, dia);
+  if(ct !== null) return ct;
   const mi = mediaHistoricaInfo(contratoId, produtoId, dia, semana);
   if(mi && mi.n >= MEDIA_MIN_AMOSTRAS) return mi.valor;
   const ciclo = projecaoCiclo(contratoId, produtoId, dia, semana, 0);
   if(ciclo !== null) return ciclo;
   if(mi) return mi.valor;
-  const ct = quantidadeContratadaDia(contratoId, produtoId, dia);
-  return ct !== null ? ct : 0;
+  return 0;
 }
 function rotuloOrigemSugestao(origem, n){
   if(origem === "lancado") return "já lançado em Vendas nesta semana";
