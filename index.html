@@ -2463,10 +2463,19 @@ function faturamentoHistoricoDoContrato(contratoId){
 let vendas = new Map(); // "contratoId|semana|DIA" -> {id, contrato_id, semana, dia, itens:[{produto_id,quantidade}], ajuste_minimo}
 
 async function loadVendas(){
-  const { data, error } = await sb.from('vendas').select('*');
+  // 09/12/2026: select('*') sem paginação só traz até o teto padrão de linhas do Supabase (~1000).
+  // A tabela já passou de 1000 linhas e isso estava descartando lançamentos de Vendas em silêncio
+  // (Faturamento/Painel/CMV todos leem este cache) — corrigido paginando em blocos de 1000 por id.
   vendas = new Map();
-  if (error){ showAlert('Erro ao carregar vendas: ' + error.message); return; }
-  (data || []).forEach(row => vendas.set(`${row.contrato_id}|${row.semana}|${row.dia}`, row));
+  const PAGE = 1000;
+  let desde = 0;
+  while(true){
+    const { data, error } = await sb.from('vendas').select('*').order('id').range(desde, desde + PAGE - 1);
+    if (error){ showAlert('Erro ao carregar vendas: ' + error.message); return; }
+    (data || []).forEach(row => vendas.set(`${row.contrato_id}|${row.semana}|${row.dia}`, row));
+    if (!data || data.length < PAGE) break;
+    desde += PAGE;
+  }
 }
 
 /* ---- pcp_substituicoes — TODAS (não só a semana aberta na tela de PCP, que usa pcpSubstituicoesCache,
