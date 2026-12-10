@@ -11001,6 +11001,11 @@ function quantidadeContratadaDia(contratoId, produtoId, dia){
 function origemSugestao(contratoId, produtoId, dia, semana){
   const lancado = vendaLancadaNoDia(contratoId, produtoId, dia, semana);
   if(lancado !== null) return { valor: lancado, origem: "lancado" };
+  // 10/12/2026, pedido do Marcelo: feriado/dia sem operação (cadastrado em feriados) sem nenhuma venda
+  // lançada não deve puxar a quantidade cheia do contrato nem média/ciclo — conta 0, igual um dia que já
+  // foi lançado e deu zero. Evita comprar pra véspera de Natal/Ano Novo e pra feriados nacionais.
+  const ctoDia = contratoOuExtra(contratoId);
+  if(ehFeriado(semana, dia, ctoDia && ctoDia.unidade)) return { valor: 0, origem: "feriado" };
   const ct = quantidadeContratadaDia(contratoId, produtoId, dia);
   if(ct !== null) return { valor: ct, origem: "contrato" };
   const mi = mediaHistoricaInfo(contratoId, produtoId, dia, semana);
@@ -11103,7 +11108,8 @@ function quantidadePrevista(contratoId, produtoId, dia, semana){
 // lançado nesta semana", antes de mediana/ciclo. Mantém intocada a regra de 05/11 acima (dia já lançado =
 // item ausente conta 0, nunca cai em estimativa nenhuma, contrato incluso).
 function quantidadePlanejadaReceita(contratoId, produtoId, dia, semana){
-  if(!contratoVigenteNoDia(contratos.get(contratoId), semana, dia)) return 0;
+  const ctoRef = contratos.get(contratoId);
+  if(!contratoVigenteNoDia(ctoRef, semana, dia)) return 0;
   const doc = previsaoCompra.get(`${contratoId}|${semana}|${dia}`);
   const item = doc && (doc.itens||[]).find(it => it.produto_id === produtoId);
   if(item && item.quantidade_ajustada !== null && item.quantidade_ajustada !== undefined) return item.quantidade_ajustada;
@@ -11111,6 +11117,9 @@ function quantidadePlanejadaReceita(contratoId, produtoId, dia, semana){
     // dia já lançado: item ausente = vendeu 0, não é "ainda não lançado"
     return vendaLancadaNoDia(contratoId, produtoId, dia, semana) || 0;
   }
+  // 10/12/2026, pedido do Marcelo: feriado/sem operação (cadastrado em feriados) sem nenhuma venda
+  // lançada conta 0 na Receita planejada — nunca puxa a quantidade cheia do contrato nem média/ciclo.
+  if(ehFeriado(semana, dia, ctoRef && ctoRef.unidade)) return 0;
   const ct = quantidadeContratadaDia(contratoId, produtoId, dia);
   if(ct !== null) return ct;
   const mi = mediaHistoricaInfo(contratoId, produtoId, dia, semana);
@@ -11125,6 +11134,7 @@ function rotuloOrigemSugestao(origem, n){
   if(origem === "media") return `mediana do mês (${n} lançamento${n===1?"":"s"})`;
   if(origem === "ciclo") return "repete o mesmo dia 9 semanas atrás (ciclo de 2 meses)";
   if(origem === "contrato") return "quantidade contratada por dia (referência fixa do contrato)";
+  if(origem === "feriado") return "feriado/sem operação — não conta na projeção";
   return "";
 }
 
