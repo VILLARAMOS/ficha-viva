@@ -14450,15 +14450,51 @@ function apurarPlanejadoContrato(id, ct, mesId, almocoIdx, cafeIdx){
   }
   return out;
 }
+// Orçamento Financeiro: piso de faturamento garantido pelo contrato — usa SÓ a quantidade
+// contratada por dia (contrato_itens.quantidade_dia), nunca cai em mediana/ciclo/venda lançada.
+// Item sem quantidade_dia cadastrada conta 0 — não é "sem dado", é "não contratado" (confirmado
+// com o Marcelo em 10/12/2026: nenhum cliente contrata o catálogo inteiro, ausência = zero mesmo).
+// Pedido do Marcelo (10/12/2026): ter um piso de faturamento pra planejamento financeiro, separado
+// do Planejado operacional (apurarPlanejadoContrato, que mistura venda real lançada + estimativa —
+// bom pra operação/compra, mas não serve de piso porque varia com o que foi ou não lançado em Vendas).
+function apurarOrcamentoFinanceiroContrato(id, ct, mesId){
+  const mes = MESES_REFERENCIA.find(m => m.id === mesId);
+  const out = { receita: 0 };
+  if(!mes || !ct) return out;
+  const itensContrato = itensDoContratoVenda(id);
+  const porProduto = new Map();
+  mes.semanas.forEach(semana => DIAS_ORDEM.forEach(dia => {
+    if(mesDoDia(semana, dia) !== mesId) return;
+    if(!contratoVigenteNoDia(ct, semana, dia)) return;
+    itensContrato.forEach(item => {
+      if(!item.produto_id) return;
+      const q = quantidadeContratadaDia(id, item.produto_id, dia);
+      if(!q) return;
+      const r = (item.preco_venda != null ? item.preco_venda : 0) * q;
+      const acc = porProduto.get(item.produto_id) || {quantidade:0, receita:0};
+      acc.quantidade += q; acc.receita += r; porProduto.set(item.produto_id, acc);
+    });
+  }));
+  const quantidadeTotal = [...porProduto.values()].reduce((a,v) => a + v.quantidade, 0);
+  if(ct.modelo_faturamento === "franquia"){
+    out.receita = quantidadeTotal > 0 ? receitaFranquia(ct, porProduto).total : 0;
+  } else if(ct.modelo_faturamento === "fixo"){
+    out.receita = quantidadeTotal > 0 ? (ct.valor_fixo_mensal || 0) : 0;
+  } else {
+    out.receita = [...porProduto.values()].reduce((a,v) => a + v.receita, 0);
+  }
+  return out;
+}
 function visaoNegocioBloco(mesId, escopo, nome, almocoIdx, cafeIdx){
   const resumo = apurarResumoMes(mesId, escopo, almocoIdx, cafeIdx);
   const contratosEscopo = [...contratos.entries()].filter(([,c]) => escopo === "todos" || c.unidade === escopo);
-  let plReceita = 0, plCusto = 0;
+  let plReceita = 0, plCusto = 0, ofReceita = 0;
   const plCat = { refeicao: {custo:0, receita:0}, cafeExtras: {custo:0, receita:0} };
   contratosEscopo.forEach(([id,ct]) => {
     const pl = apurarPlanejadoContrato(id, ct, mesId, almocoIdx, cafeIdx);
     plReceita += pl.receita; plCusto += pl.custo;
     ["refeicao","cafeExtras"].forEach(k => { plCat[k].custo += pl.porCategoria[k].custo; plCat[k].receita += pl.porCategoria[k].receita; });
+    ofReceita += apurarOrcamentoFinanceiroContrato(id, ct, mesId).receita;
   });
   const cmvDe = (c,r) => r > 0 ? c/r : null;
   const orcado = totalOrcadoMes(mesId, escopo), comprado = totalCompradoMes(mesId, escopo);
@@ -14487,6 +14523,7 @@ function visaoNegocioBloco(mesId, escopo, nome, almocoIdx, cafeIdx){
     receita: resumo.receita, custo: resumo.custo, cmv: resumo.cmv, cmvRefeicao: resumo.cmvRefeicao, cmvCafeExtras: resumo.cmvCafeExtras,
     plReceita, plCusto, plCmv: cmvDe(plCusto, plReceita),
     plCmvRefeicao: cmvDe(plCat.refeicao.custo, plCat.refeicao.receita), plCmvCafeExtras: cmvDe(plCat.cafeExtras.custo, plCat.cafeExtras.receita),
+    ofReceita,
     orcado, comprado, saldo: orcado - comprado,
     orcadoCmv, compradoCmv, saldoCmv: orcadoCmv - compradoCmv,
     limpeza,
@@ -14506,6 +14543,12 @@ function deltaReceitaHtml(real, plan){
   const pct = real/plan;
   const cls = pct >= 1 ? "up" : (pct >= 0.9 ? "" : "down");
   return `<div class="vn-sub">Planejado <b>${fmtMoney(plan)}</b> · <span class="${cls}">${fmtPct(pct)} do planejado</span></div>`;
+}
+// Pedido do Marcelo (10/12/2026): piso de faturamento financeiro, abaixo do Planejado no mesmo card.
+function orcamentoFinanceiroHtml(real, of){
+  if(of === null || of === undefined || of <= 0.5) return `<div class="vn-sub vn-sub-of">sem orçamento financeiro cadastrado no mês</div>`;
+  const cls = real >= of ? "ok" : "critical"; // abaixo do piso contratado é alerta de verdade (cliente abaixo do mínimo)
+  return `<div class="vn-sub vn-sub-of">Orçamento financeiro (piso contratual) <b>${fmtMoney(of)}</b> · <span class="${cls}">${fmtPct(of > 0 ? real/of : 0)} do piso</span></div>`;
 }
 function deltaCmvHtml(real, plan){
   if(plan === null || plan === undefined) return `<div class="vn-sub">sem planejamento</div>`;
@@ -14531,6 +14574,7 @@ function visaoNegocioCardHtml(b){
         <div class="vn-label">Faturamento do mês</div>
         <div class="vn-value">${fmtMoney(b.receita)}</div>
         ${deltaReceitaHtml(b.receita, b.plReceita)}
+        ${orcamentoFinanceiroHtml(b.receita, b.ofReceita)}
       </div>
       <div class="vn-grid">
       <div class="vn-card ${cmvCardCls(b.cmvRealGeral, b.plCmv)}">
