@@ -15476,9 +15476,14 @@ function pcpAcumularDia(dayDoc, numPessoas, contratoId, nomeCliente, produtoId, 
       const ajuste = pcpBuscarAjuste(dia, contratoId, r.fichaId, turno);
       const qtdOriginal = r.qtd;
       const qtdEf = ajuste ? Number(ajuste.valor_efetivo) : qtdOriginal;
-      const R = receitas.get(r.fichaId) || { fichaId: r.fichaId, nome: f ? f.nome : (it.nome || r.fichaId), grupo: pcpGrupoFicha(f), total: 0, porTurno: {almoco:0, jantar:0, ceia:0}, porCliente: new Map() };
+      const R = receitas.get(r.fichaId) || { fichaId: r.fichaId, nome: f ? f.nome : (it.nome || r.fichaId), grupo: pcpGrupoFicha(f), total: 0, porTurno: {almoco:0, jantar:0, ceia:0}, porTurnoPessoas: {almoco:0, jantar:0, ceia:0}, porCliente: new Map() };
       R.total += qtdEf;
       R.porTurno[turno] = (R.porTurno[turno] || 0) + qtdEf;
+      // 10/12/2026, pedido do Marcelo (impressão da ficha técnica no PCP): quantas pessoas estão sendo
+      // atendidas por essa receita em cada serviço — pra mostrar do lado do "rendimento padrão" na
+      // impressão. Soma `pessoasEf` (já líquido de substituição), não `qtdEf` (que pode estar sobrescrito
+      // por ajuste manual — ajuste muda o kg produzido, não quantas pessoas de verdade comem).
+      R.porTurnoPessoas[turno] = (R.porTurnoPessoas[turno] || 0) + pessoasEf;
       // 13/11/2026, pedido do Marcelo (Saladas/Sobremesas, impressão por almoço/jantar/ceia): `pc.porTurno`
       // é NOVO e só adiciona informação — nenhum código existente lê esse campo, então nenhuma tela ou
       // cálculo que já usa `pc.qtd`/`pc.qtdOriginal`/`pc.pessoas` muda de comportamento.
@@ -16730,7 +16735,12 @@ function pcpFatorFicha(fichaId, kgAlvo){
   if(!f || !(f.rendimento_kg > 0) || !(kgAlvo > 0)) return null;
   return kgAlvo / f.rendimento_kg;
 }
-function pcpReceitaBlocoHtml(fichaId, nome, kgAlvo){
+// porTurnoPessoas (opcional, 10/12/2026, pedido do Marcelo): {almoco,jantar,ceia} com quantas pessoas
+// essa receita atende em cada serviço — vem de R.porTurnoPessoas (ver pcpAcumularDia). Só existe pras
+// receitas principais (res.receitas); sub-receitas (res.subs) não têm esse rastreio por serviço (o total
+// delas vem de "quantos batches da receita-pai", não de pessoas atendidas diretamente), então chega
+// undefined nesses casos e a linha simplesmente não aparece — não é um bug, é o que o dado permite hoje.
+function pcpReceitaBlocoHtml(fichaId, nome, kgAlvo, porTurnoPessoas){
   const f = fichaId ? fichas.get(fichaId) : null;
   const fator = pcpFatorFicha(fichaId, kgAlvo);
   const linhas = (f && f.ingredientes || []).filter(l => nomeResolvidoLinha(l).trim()).map(l => {
@@ -16739,9 +16749,13 @@ function pcpReceitaBlocoHtml(fichaId, nome, kgAlvo){
     const qtdTxt = (fator!==null && peso!==null && peso!==undefined && peso!=="") ? `${(Number(peso)*fator).toLocaleString('pt-BR',{minimumFractionDigits:3,maximumFractionDigits:3})} kg` : "—";
     return `<tr><td>${escapeHtml(nomeResolvidoLinha(l))}</td><td class="peso">${pesoTxt}</td><td class="peso destaque">${qtdTxt}</td></tr>`;
   }).join("") || `<tr><td colspan="3" class="vazio">${f ? "Nenhum ingrediente cadastrado." : "Ficha técnica não encontrada — confira o cadastro."}</td></tr>`;
+  const pessoasTxt = porTurnoPessoas ? ["almoco","jantar","ceia"]
+    .filter(t => porTurnoPessoas[t] > 0)
+    .map(t => `${PCP_TURNOS.find(x => x.id === t).nome} ${fmtNum(porTurnoPessoas[t], 0)}`)
+    .join(" · ") : "";
   return `<div style="page-break-inside:avoid; margin-bottom:28px;">
     <h1>${escapeHtml(nome)}</h1>
-    <div class="meta">${pcpFmtQtd(kgAlvo, fichaId)} previstos${f && f.rendimento_kg ? ` · rendimento padrão da ficha: ${Number(f.rendimento_kg).toLocaleString('pt-BR',{minimumFractionDigits:3,maximumFractionDigits:3})} kg` : ""}${!f ? " · FICHA NÃO ENCONTRADA NO CADASTRO" : ""}</div>
+    <div class="meta">${pcpFmtQtd(kgAlvo, fichaId)} previstos${f && f.rendimento_kg ? ` · rendimento padrão da ficha: ${Number(f.rendimento_kg).toLocaleString('pt-BR',{minimumFractionDigits:3,maximumFractionDigits:3})} kg` : ""}${pessoasTxt ? ` · pessoas atendidas: ${pessoasTxt}` : ""}${!f ? " · FICHA NÃO ENCONTRADA NO CADASTRO" : ""}</div>
     <h2>Ingredientes</h2>
     <table><thead><tr><th>Ingrediente</th><th style="width:140px;">Peso (receita padrão)</th><th style="width:140px;">Qtd. p/ este atendimento</th></tr></thead><tbody>${linhas}</tbody></table>
     <h2>Modo de preparo</h2>
@@ -17048,7 +17062,7 @@ function pcpImprimirReceitaUnica(res, margemPct, fichaId){
   const r = res.receitas.find(x => x.fichaId === fichaId);
   if(r){
     const kg = r.total * fator;
-    pcpAbrirImpressaoReceitas(`Ficha de produção — ${r.nome}`, pcpContextoImpressao(res, margemPct), pcpReceitaBlocoHtml(r.fichaId, r.nome, kg));
+    pcpAbrirImpressaoReceitas(`Ficha de produção — ${r.nome}`, pcpContextoImpressao(res, margemPct), pcpReceitaBlocoHtml(r.fichaId, r.nome, kg, r.porTurnoPessoas));
     return;
   }
   const s = (res.subs || []).find(x => x.fichaId === fichaId);
@@ -17068,7 +17082,7 @@ function pcpImprimirReceitasProducao(res, margemPct){
   const subs = res.subs || [];
   if(!comFicha.length && !subs.length){ showAlert("Nenhuma receita com ficha técnica nesta produção."); return; }
   const corpoSubs = subs.map(s => pcpReceitaBlocoHtml(s.fichaId, s.nome + " (sub-receita)", s.total * fator)).join("");
-  const corpo = corpoSubs + comFicha.map(r => pcpReceitaBlocoHtml(r.fichaId, r.nome, pcpQtdImpressaoReceita(r) * fator)).join("") + pcpSubstituicoesImpressaoHtml(res);
+  const corpo = corpoSubs + comFicha.map(r => pcpReceitaBlocoHtml(r.fichaId, r.nome, pcpQtdImpressaoReceita(r) * fator, r.porTurnoPessoas)).join("") + pcpSubstituicoesImpressaoHtml(res);
   pcpAbrirImpressaoReceitas("Receitas da produção", pcpContextoImpressao(res, margemPct), corpo);
 }
 // "Imprimir ordem de produção" — não é a ficha técnica (ingrediente a ingrediente), é a lista enxuta
