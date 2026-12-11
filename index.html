@@ -7158,25 +7158,39 @@ function apurarContratoVigenciaTotalComGrupo(id, ct, almocoIdx, cafeIdx){
   return { ...base, receita, custo, cmv: receita > 0 ? custo / receita : null, filhos: detalhe };
 }
 
-// 11/12/2026, pedido do Marcelo (corrigido no mesmo dia): em vez de olhar contrato por contrato, rateia
-// o ESTOURO DO ORÇAMENTO DO MÊS inteiro da unidade (custo real somado de todos os clientes − orçamento
-// somado de todos eles) proporcionalmente ao faturamento de cada cliente — quanto maior o faturamento
-// do cliente no mês, maior a fatia do estouro atribuída a ele. Por construção, a soma da coluna em todos
-// os clientes da unidade bate exatamente com o estouro total do mês (ou do período inteiro, em modo
-// Total — soma mês a mês, porque a participação de cada cliente no faturamento muda de mês pra mês).
+// 11/12/2026, pedido do Marcelo (corrigido no mesmo dia, e de novo depois que a coluna voltou em
+// branco): rateia o ESTOURO DO ORÇAMENTO DO MÊS inteiro da unidade proporcionalmente ao faturamento
+// de cada cliente — quanto maior o faturamento do cliente no mês, maior a fatia do estouro atribuída
+// a ele. CORREÇÃO (11/12/2026): a 1ª versão calculava o estouro como
+// Σ apurarContrato(...).custoTotal − Σ apurarPlanejadoContrato(...).custo, contrato por contrato.
+// Isso NÃO é o mesmo "orçamento" que o Marcelo acompanha e que aparece no card "Orçamento" do painel
+// (totalOrcadoMes) comparado ao "Gasto" real (apurarResumoMes(...).custo) — apurarPlanejadoContrato
+// é o Planejado OPERACIONAL (mistura venda real lançada + estimativa, serve pra compra/produção), e
+// o próprio código já avisa (ver comentário acima de apurarOrcamentoFinanceiroContrato) que ele "não
+// serve de piso porque varia com o que foi ou não lançado em Vendas" — por isso a coluna saía em
+// branco mesmo em meses que estouraram de verdade (ex.: novembro, 188k orçado x 255k gasto na Matriz,
+// 83k x 89k na Filial — Σ 67k + 6k = 73k de estouro no grupo, conferido com o Marcelo). Agora o
+// estouro do mês usa EXATAMENTE os mesmos dois números dos cards do painel (totalOrcadoMes x
+// apurarResumoMes(...).custo), então a soma da coluna sempre bate com "Gasto − Orçado" que já aparece
+// ali em cima. O rateio por cliente continua usando o faturamento apurado por contrato
+// (apurarContrato(...).receita) como peso — eventos do mês (sem contrato) entram no custo/orçamento
+// do painel mas não recebem fatia (não têm cliente pra atribuir), então a soma por clientes pode ficar
+// levemente abaixo do estouro total só nos meses em que há evento de venda avulsa relevante.
 // Mês sem estouro no agregado não distribui nada; contrato sem faturamento naquele mês não recebe fatia
 // (não entra no Map — tratado como "sem contribuição", não como R$0 — ver uso em linhaCliente).
-function calcularEstourosOrcamento(listaCompleta, modo, mesSel, almocoIdx, cafeIdx){
+function calcularEstourosOrcamento(listaCompleta, modo, mesSel, almocoIdx, cafeIdx, escopo){
   const mapa = new Map();
   const meses = modo === "mes" ? (mesSel ? [mesSel] : []) : mesesComDadoAteAgora().map(m => m.id);
   meses.forEach(mesId => {
-    let totalCusto = 0, totalOrcado = 0, totalFaturamento = 0;
+    let totalFaturamento = 0;
     const porContrato = listaCompleta.map(([id, c]) => {
       const ap = apurarContrato(id, c, mesId, almocoIdx, cafeIdx);
-      const pl = apurarPlanejadoContrato(id, c, mesId, almocoIdx, cafeIdx);
-      totalCusto += ap.custoTotal; totalOrcado += pl.custo; totalFaturamento += ap.receita;
+      totalFaturamento += ap.receita;
       return { id, receita: ap.receita };
     });
+    const resumo = apurarResumoMes(mesId, escopo, almocoIdx, cafeIdx);
+    const totalCusto = resumo ? resumo.custo : 0;
+    const totalOrcado = totalOrcadoMes(mesId, escopo);
     const estouroMes = totalCusto - totalOrcado;
     if(estouroMes > 0 && totalFaturamento > 0){
       porContrato.forEach(r => {
@@ -7338,8 +7352,8 @@ function renderContratos(){
     // busca mudaria o "estouro total do mês" que está sendo distribuído, o que não faz sentido.
     const todosDaUnidade = { matriz: [], filial: [] };
     [...contratos.entries()].forEach(r => { const u = r[1].unidade; if(u === "matriz" || u === "filial") todosDaUnidade[u].push(r); });
-    const estourosMatriz = calcularEstourosOrcamento(todosDaUnidade.matriz, contratoPainelModo, contratoPainelMesSel, almocoIdx, cafeIdx);
-    const estourosFilial = calcularEstourosOrcamento(todosDaUnidade.filial, contratoPainelModo, contratoPainelMesSel, almocoIdx, cafeIdx);
+    const estourosMatriz = calcularEstourosOrcamento(todosDaUnidade.matriz, contratoPainelModo, contratoPainelMesSel, almocoIdx, cafeIdx, "matriz");
+    const estourosFilial = calcularEstourosOrcamento(todosDaUnidade.filial, contratoPainelModo, contratoPainelMesSel, almocoIdx, cafeIdx, "filial");
 
     document.getElementById("k-tbody-matriz").innerHTML = porUnidade.matriz.map(([id,c]) => linhaCliente(id,c,destaqueDe(rankMatriz,id),estourosMatriz.get(id))).join("") || `<tr><td colspan="8" class="empty-state">Nenhum contrato encontrado.</td></tr>`;
     document.getElementById("k-tbody-filial").innerHTML = porUnidade.filial.map(([id,c]) => linhaCliente(id,c,destaqueDe(rankFilial,id),estourosFilial.get(id))).join("") || `<tr><td colspan="8" class="empty-state">Nenhum contrato encontrado.</td></tr>`;
