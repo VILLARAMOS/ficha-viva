@@ -7089,15 +7089,20 @@ function contratosPainelBloco(escopo, nome, modo, mesId, almocoIdx, cafeIdx){
 }
 // 11/12/2026, pedido do Marcelo: CMV (custo/receita apurado) ao lado do card de Orçamento, pros três
 // recortes (Grupo/Matriz/Filial) — mesmo CMV que já existia em Painel/Cardápio, só exposto aqui também.
+// 11/12/2026, pedido do Marcelo (2ª rodada, mesmo dia): card "Gasto real" = Orçamento + Estouro do
+// período, em R$ — o painel já tinha o Orçamento original e o CMV%, mas não mostrava o valor em reais
+// do gasto de fato (que é exatamente b.custo, já calculado aqui pra CMV; Orçamento + Estouro dá o
+// mesmo número por construção, já que Estouro = custo − orçado — não precisa recalcular).
 function contratosPainelBlocoHtml(b){
   const subEscopo = b.escopo === "todos" ? "Matriz + Filial" : (b.escopo === "matriz" ? "Contratos da Matriz" : "Contratos da Filial");
   return `<div class="vn-unidade">
     <div class="vn-unidade-head"><h3>${escapeHtml(b.nome)}</h3><span class="vn-unidade-chip">${subEscopo}</span></div>
-    <div class="vn-grid" style="grid-template-columns:repeat(5, 1fr);">
+    <div class="vn-grid" style="grid-template-columns:repeat(6, 1fr);">
       <div class="vn-card"><div class="vn-label">Contratos ativos</div><div class="vn-value">${b.ativos}</div></div>
       <div class="vn-card"><div class="vn-label">Contratos inativos</div><div class="vn-value">${b.inativos}</div></div>
       <div class="vn-card"><div class="vn-label">Faturamento</div><div class="vn-value">${fmtMoney(b.receita)}</div></div>
       <div class="vn-card"><div class="vn-label">Orçamento</div><div class="vn-value">${fmtMoney(b.orcado)}</div></div>
+      <div class="vn-card"><div class="vn-label">Gasto real (Orçamento + Estouro)</div><div class="vn-value">${fmtMoney(b.custo)}</div></div>
       <div class="vn-card"><div class="vn-label">CMV</div><div class="vn-value">${b.cmv!==null?fmtPct(b.cmv):"—"}</div></div>
     </div>
   </div>`;
