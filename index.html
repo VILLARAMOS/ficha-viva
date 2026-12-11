@@ -16907,7 +16907,19 @@ function pcpColunaControleProteinas(fichaId, semana){
     if(n.includes("file") || n.includes("file de frango")) return "file";
     if(n.includes("ovo")) return "ovo";
     if(n.includes("omelete")) return "omelete";
-    return null;
+    // 11/12/2026 (bug relatado: coluna Lanche/Prato Especial/Happy Day sumindo do impresso — PV/EDANTEX):
+    // antes, item substituto só caía em "lanpf"/"happy" se composicoesSemanaCache tivesse uma linha da
+    // SEMANA pra aquele tipo apontando pra ESTA MESMA ficha (ver composicoesSemanaCache logo abaixo). Sem
+    // essa composição cadastrada (ou com a composição apontando pra outra ficha), o item voltava null e
+    // sumia do impresso mesmo tendo quantidade lançada. Fallback direto pelo nome do item substituto,
+    // igual já era feito pra filé/ovo/omelete — vale sempre, com ou sem composição da semana cadastrada.
+    if(n.includes("happy")) return "happy";
+    if(n.includes("especial")) return "happy";
+    if(n.includes("lanche")) return "lanpf";
+    if(n.includes("fit")) return "lanpf";
+    // nome não bateu em nenhuma coluna fixa — ainda tenta pela composição da semana (pode ser outro tipo
+    // cadastrado); se também não resolver, pcpControleProteinasLinhas usa o próprio nome do item como
+    // coluna extra, em vez de descartar (ponto 3 do pedido: nada com quantidade lançada pode sumir).
   }
   const semanaRow = [...composicoesSemanaCache.values()].find(r => r.ficha_id === fichaId && r.semana === semana);
   const tipo = semanaRow ? composicoesTipos.get(semanaRow.tipo_id) : null;
@@ -16931,28 +16943,46 @@ function pcpControleProteinasLinhas(res, turno){
     const ct = contratos.get(cli.id);
     const rota = ct && ct.rota_id ? rotas.get(ct.rota_id) : null;
     const cols = { file:0, ovo:0, omelete:0, lanpf:0, happy:0 };
+    // 11/12/2026: item substituto com quantidade lançada que pcpColunaControleProteinas não conseguiu
+    // classificar em nenhuma das 5 colunas fixas vira coluna extra com o PRÓPRIO NOME do item, em vez de
+    // sumir do impresso (ver pcpControleProteinasHtml, que monta as colunas extras a partir disto).
+    const extras = {};
     let totalSubsPessoas = 0;
     pcpListaSubstituicoes(res.dia, cli.id).filter(s => (s.servico || "almoco") === turno).forEach(s => {
       const col = pcpColunaControleProteinas(s.fichaId, res.semana);
-      if(col) cols[col] += pcpUnidadesSubstituicao(s);
+      const un = pcpUnidadesSubstituicao(s);
+      if(col) cols[col] += un;
+      else {
+        const nomeItem = fichas.get(s.fichaId)?.nome || s.fichaId;
+        extras[nomeItem] = (extras[nomeItem] || 0) + un;
+      }
       totalSubsPessoas += s.pessoas;
     });
     const refeicoes = cli.porServico?.[turno] || 0;
-    return { nome: cli.nome, horario: rota ? (rota.horario || null) : null, refeicoes, ...cols,
+    return { nome: cli.nome, horario: rota ? (rota.horario || null) : null, refeicoes, ...cols, extras,
       totalSubs: totalSubsPessoas, totalProteina: refeicoes - totalSubsPessoas };
   }).filter(l => l.refeicoes > 0);
 }
 function pcpControleProteinasHtml(linhas, turnoNome){
+  // 11/12/2026: colunas extras (item substituto não classificado em nenhuma das 5 fixas — ver
+  // pcpControleProteinasLinhas) são calculadas aqui, por turno, a partir do que realmente apareceu nas
+  // linhas deste bloco — evita coluna vazia e garante que nada com quantidade lançada suma do impresso.
+  const nomesExtra = [...new Set(linhas.flatMap(l => Object.keys(l.extras || {})))]
+    .sort((a,b) => normalizeText(a).localeCompare(normalizeText(b)));
+  const colsExtra = nomesExtra.map(nome => ({ key: nome, label: nome, extra: true }));
+  const todasCols = [...PCP_CONTROLE_PROT_COLS, ...colsExtra];
+  const valorCol = (l, c) => c.extra ? (l.extras?.[c.key] || 0) : l[c.key];
   const comRota = linhas.filter(l => l.horario).sort((a,b) => (a.horario||"").localeCompare(b.horario||"") || normalizeText(a.nome).localeCompare(normalizeText(b.nome)));
   const semRota = linhas.filter(l => !l.horario).sort((a,b) => normalizeText(a.nome).localeCompare(normalizeText(b.nome)));
   const total = { refeicoes:0, file:0, ovo:0, omelete:0, lanpf:0, happy:0, totalSubs:0, totalProteina:0 };
-  linhas.forEach(l => { total.refeicoes += l.refeicoes; PCP_CONTROLE_PROT_COLS.forEach(c => total[c.key] += l[c.key]); total.totalSubs += l.totalSubs; total.totalProteina += l.totalProteina; });
-  const colCount = 4 + PCP_CONTROLE_PROT_COLS.length;
+  nomesExtra.forEach(nome => total[nome] = 0);
+  linhas.forEach(l => { total.refeicoes += l.refeicoes; todasCols.forEach(c => total[c.key] += valorCol(l, c)); total.totalSubs += l.totalSubs; total.totalProteina += l.totalProteina; });
+  const colCount = 4 + todasCols.length;
   const linhaHtml = l => `<tr>
     <td style="padding:5px 6px; font-weight:600; border:1px solid #bbb;">${escapeHtml(l.nome)}</td>
     <td style="padding:5px 6px; text-align:center; border:1px solid #bbb;">${fmtNum(l.refeicoes,0)}</td>
     <td style="padding:5px 6px; text-align:center; border:1px solid #bbb;">${l.horario ? escapeHtml(l.horario) : "—"}</td>
-    ${PCP_CONTROLE_PROT_COLS.map(c => `<td style="padding:5px 6px; text-align:center; border:1px solid #bbb;">${fmtNum(l[c.key],0)}</td>`).join("")}
+    ${todasCols.map(c => `<td style="padding:5px 6px; text-align:center; border:1px solid #bbb;">${fmtNum(valorCol(l, c),0)}</td>`).join("")}
     <td style="padding:5px 6px; text-align:center; font-weight:600; border:1px solid #bbb;">${fmtNum(l.totalSubs,0)}</td>
     <td style="padding:5px 6px; text-align:center; font-weight:600; border:1px solid #bbb;">${fmtNum(l.totalProteina,0)}</td>
   </tr>`;
@@ -16963,7 +16993,7 @@ function pcpControleProteinasHtml(linhas, turnoNome){
         <th style="background:#f4b183; padding:6px; border:1px solid #bbb;">EMPRESA</th>
         <th style="background:#f4b183; padding:6px; border:1px solid #bbb;">REFEIÇÕES</th>
         <th style="background:#f4b183; padding:6px; border:1px solid #bbb;">SAÍDA</th>
-        ${PCP_CONTROLE_PROT_COLS.map(c => `<th style="background:#c6e0b4; padding:6px; border:1px solid #bbb;">${c.label}</th>`).join("")}
+        ${todasCols.map(c => `<th style="background:${c.extra ? "#ffe699" : "#c6e0b4"}; padding:6px; border:1px solid #bbb;">${escapeHtml(c.label.toUpperCase())}</th>`).join("")}
         <th style="background:#9dc3e6; padding:6px; border:1px solid #bbb;">TOTAL SUBS</th>
         <th style="background:#9dc3e6; padding:6px; border:1px solid #bbb;">TOTAL PROTEÍNA</th>
       </tr>
@@ -16977,7 +17007,7 @@ function pcpControleProteinasHtml(linhas, turnoNome){
         <td style="padding:6px; border:1px solid #7a0000;">TOTAL GERAL</td>
         <td style="padding:6px; text-align:center; border:1px solid #7a0000;">${fmtNum(total.refeicoes,0)}</td>
         <td style="border:1px solid #7a0000;"></td>
-        ${PCP_CONTROLE_PROT_COLS.map(c => `<td style="padding:6px; text-align:center; border:1px solid #7a0000;">${fmtNum(total[c.key],0)}</td>`).join("")}
+        ${todasCols.map(c => `<td style="padding:6px; text-align:center; border:1px solid #7a0000;">${fmtNum(total[c.key],0)}</td>`).join("")}
         <td style="padding:6px; text-align:center; border:1px solid #7a0000;">${fmtNum(total.totalSubs,0)}</td>
         <td style="padding:6px; text-align:center; border:1px solid #7a0000;">${fmtNum(total.totalProteina,0)}</td>
       </tr>
