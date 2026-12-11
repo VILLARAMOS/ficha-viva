@@ -7085,14 +7085,16 @@ function contratosPainelBloco(escopo, nome, modo, mesId, almocoIdx, cafeIdx){
     });
   }
   const cmv = receita > 0 ? custo/receita : null;
-  return { nome, escopo, ativos, inativos, receita, orcado, custo, cmv };
+  const cmvOrcado = receita > 0 ? orcado/receita : null;
+  return { nome, escopo, ativos, inativos, receita, orcado, custo, cmv, cmvOrcado };
 }
 // 11/12/2026, pedido do Marcelo: CMV (custo/receita apurado) ao lado do card de Orçamento, pros três
 // recortes (Grupo/Matriz/Filial) — mesmo CMV que já existia em Painel/Cardápio, só exposto aqui também.
-// 11/12/2026, pedido do Marcelo (2ª rodada, mesmo dia): card "Gasto real" = Orçamento + Estouro do
-// período, em R$ — o painel já tinha o Orçamento original e o CMV%, mas não mostrava o valor em reais
-// do gasto de fato (que é exatamente b.custo, já calculado aqui pra CMV; Orçamento + Estouro dá o
-// mesmo número por construção, já que Estouro = custo − orçado — não precisa recalcular).
+// 11/12/2026, pedido do Marcelo (2ª rodada, mesmo dia — ajustado de novo no mesmo dia): em vez de um
+// card em R$, ele quis dois CMV lado a lado pra comparar quantos pontos percentuais o estouro empurrou:
+// "CMV orçado" = Orçamento ÷ Faturamento (o CMV que daria se tivesse ficado dentro do orçamento) e
+// "CMV real" = Custo real ÷ Faturamento (o CMV de fato, já existia antes como só "CMV" — renomeado
+// aqui só pra ficar claro ao lado do orçado, sem mudar o cálculo).
 function contratosPainelBlocoHtml(b){
   const subEscopo = b.escopo === "todos" ? "Matriz + Filial" : (b.escopo === "matriz" ? "Contratos da Matriz" : "Contratos da Filial");
   return `<div class="vn-unidade">
@@ -7102,8 +7104,8 @@ function contratosPainelBlocoHtml(b){
       <div class="vn-card"><div class="vn-label">Contratos inativos</div><div class="vn-value">${b.inativos}</div></div>
       <div class="vn-card"><div class="vn-label">Faturamento</div><div class="vn-value">${fmtMoney(b.receita)}</div></div>
       <div class="vn-card"><div class="vn-label">Orçamento</div><div class="vn-value">${fmtMoney(b.orcado)}</div></div>
-      <div class="vn-card"><div class="vn-label">Gasto real (Orçamento + Estouro)</div><div class="vn-value">${fmtMoney(b.custo)}</div></div>
-      <div class="vn-card"><div class="vn-label">CMV</div><div class="vn-value">${b.cmv!==null?fmtPct(b.cmv):"—"}</div></div>
+      <div class="vn-card"><div class="vn-label">CMV orçado</div><div class="vn-value">${b.cmvOrcado!==null?fmtPct(b.cmvOrcado):"—"}</div></div>
+      <div class="vn-card"><div class="vn-label">CMV real</div><div class="vn-value">${b.cmv!==null?fmtPct(b.cmv):"—"}</div></div>
     </div>
   </div>`;
 }
