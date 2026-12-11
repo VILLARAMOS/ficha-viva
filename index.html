@@ -10268,6 +10268,15 @@ function receitaFranquia(ct, porProduto){
   return { total, fixo, linhas, fora };
 }
 
+// 11/12/2026, acordo comercial (Marcelo): RB Bragantino paga R$15.000/mês que fazem parte do
+// contrato do Hotel. Entra como custo real no RB (ele desembolsa) e sai do faturamento do Hotel
+// (deixa de ser cobrado dele). Vale desde set/2026; para sozinho quando a vigência de qualquer
+// um dos dois contratos terminar — não precisa remover manualmente depois.
+const CONTRATO_RB_BRAGANTINO_ID = "02ad6f64-ab45-4174-9292-ad01a9f69e26";
+const CONTRATO_HOTEL_ID = "ba17f6f8-8a0f-4e3b-bacf-7d70cba70597";
+const MES_INICIO_ACORDO_RB_HOTEL = "2026-09";
+const VALOR_MENSAL_ACORDO_RB_HOTEL = 15000;
+
 function apurarContrato(id, ct, mesId, almocoIdx, cafeIdx){
   const mes = MESES_REFERENCIA.find(m => m.id === mesId);
   const semanasMes = mes ? mes.semanas : [];
@@ -10344,6 +10353,12 @@ function apurarContrato(id, ct, mesId, almocoIdx, cafeIdx){
   // PCP nunca lança substituição nos serviços de café (ver PCP_TURNOS), então cai sempre em "refeicao" —
   // mantém porCategoria batendo com custoTotal (Visão do Negócio soma por categoria separado do total).
   porCategoria.refeicao.custo += subst.custo;
+
+  // ajuste do acordo RB Bragantino / Hotel (ver constantes no topo do arquivo)
+  if(mesId >= MES_INICIO_ACORDO_RB_HOTEL){
+    if(id === CONTRATO_RB_BRAGANTINO_ID) custoTotal += VALOR_MENSAL_ACORDO_RB_HOTEL;
+    else if(id === CONTRATO_HOTEL_ID) receita = Math.max(0, receita - VALOR_MENSAL_ACORDO_RB_HOTEL);
+  }
 
   const cmv = receita > 0 ? custoTotal / receita : null;
   return { custoTotal, custoTransferido, receita, receitaItemizada, receitaAjusteMinimo, quantidadeAjusteMinimo, cmv, itensSemCusto, itensSemPreco, registros, porProduto, porCategoria, franquia: franquiaInfo, custoSubstituicoes: subst.custo, pessoasSubstituidas: subst.pessoas };
