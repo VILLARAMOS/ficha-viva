@@ -7071,27 +7071,34 @@ function contratosPainelBloco(escopo, nome, modo, mesId, almocoIdx, cafeIdx){
   const lista = [...contratos.entries()].filter(([,c]) => escopo === "todos" || c.unidade === escopo);
   const ativos = lista.filter(([,c]) => c.ativo).length;
   const inativos = lista.length - ativos;
-  let receita = 0, orcado = 0;
+  let receita = 0, orcado = 0, custo = 0;
   if(modo === "mes"){
-    receita = mesId ? apurarResumoMes(mesId, escopo, almocoIdx, cafeIdx).receita : 0;
+    const resumo = mesId ? apurarResumoMes(mesId, escopo, almocoIdx, cafeIdx) : null;
+    receita = resumo ? resumo.receita : 0;
+    custo = resumo ? resumo.custo : 0;
     orcado = mesId ? totalOrcadoMes(mesId, escopo) : 0;
   } else {
     mesesComDadoAteAgora().forEach(m => {
-      receita += apurarResumoMes(m.id, escopo, almocoIdx, cafeIdx).receita;
+      const resumo = apurarResumoMes(m.id, escopo, almocoIdx, cafeIdx);
+      receita += resumo.receita; custo += resumo.custo;
       orcado += totalOrcadoMes(m.id, escopo);
     });
   }
-  return { nome, escopo, ativos, inativos, receita, orcado };
+  const cmv = receita > 0 ? custo/receita : null;
+  return { nome, escopo, ativos, inativos, receita, orcado, custo, cmv };
 }
+// 11/12/2026, pedido do Marcelo: CMV (custo/receita apurado) ao lado do card de Orçamento, pros três
+// recortes (Grupo/Matriz/Filial) — mesmo CMV que já existia em Painel/Cardápio, só exposto aqui também.
 function contratosPainelBlocoHtml(b){
   const subEscopo = b.escopo === "todos" ? "Matriz + Filial" : (b.escopo === "matriz" ? "Contratos da Matriz" : "Contratos da Filial");
   return `<div class="vn-unidade">
     <div class="vn-unidade-head"><h3>${escapeHtml(b.nome)}</h3><span class="vn-unidade-chip">${subEscopo}</span></div>
-    <div class="vn-grid" style="grid-template-columns:repeat(4, 1fr);">
+    <div class="vn-grid" style="grid-template-columns:repeat(5, 1fr);">
       <div class="vn-card"><div class="vn-label">Contratos ativos</div><div class="vn-value">${b.ativos}</div></div>
       <div class="vn-card"><div class="vn-label">Contratos inativos</div><div class="vn-value">${b.inativos}</div></div>
       <div class="vn-card"><div class="vn-label">Faturamento</div><div class="vn-value">${fmtMoney(b.receita)}</div></div>
       <div class="vn-card"><div class="vn-label">Orçamento</div><div class="vn-value">${fmtMoney(b.orcado)}</div></div>
+      <div class="vn-card"><div class="vn-label">CMV</div><div class="vn-value">${b.cmv!==null?fmtPct(b.cmv):"—"}</div></div>
     </div>
   </div>`;
 }
@@ -7151,6 +7158,29 @@ function apurarContratoVigenciaTotalComGrupo(id, ct, almocoIdx, cafeIdx){
   return { ...base, receita, custo, cmv: receita > 0 ? custo / receita : null, filhos: detalhe };
 }
 
+// 11/12/2026, pedido do Marcelo: pra cada contrato, quando o custo real do mês ultrapassa o Orçamento do
+// mês, calcula quanto isso representa por unidade de volume contratado (quantidade planejada) — assim dá
+// pra comparar o estouro de contratos grandes e pequenos na mesma régua, em vez de só o R$ absoluto.
+// Em modo "mês": olha só o mês selecionado (se não estourou, ou não tem dado, retorna null). Em modo
+// "total": soma o estouro (custo − orçado) e o volume de TODOS os meses em que o contrato estourou e
+// divide um pelo outro (média ponderada pelo volume) — meses que não estouraram não entram na conta,
+// nem a favor nem contra.
+function apurarEstouroVolumeContrato(id, ct, modo, mesId, almocoIdx, cafeIdx){
+  const meses = modo === "mes" ? (mesId ? [mesId] : []) : mesesComDadoAteAgora().map(m => m.id);
+  let estouroAcum = 0, volumeAcum = 0, mesesEstourados = 0;
+  meses.forEach(m => {
+    const ap = apurarContrato(id, ct, m, almocoIdx, cafeIdx);
+    const pl = apurarPlanejadoContrato(id, ct, m, almocoIdx, cafeIdx);
+    if(ap.custoTotal > pl.custo && pl.quantidade > 0){
+      estouroAcum += (ap.custoTotal - pl.custo);
+      volumeAcum += pl.quantidade;
+      mesesEstourados++;
+    }
+  });
+  if(volumeAcum <= 0) return { valor: null, mesesEstourados: 0 };
+  return { valor: estouroAcum / volumeAcum, mesesEstourados };
+}
+
 function renderContratos(){
   document.getElementById("page-title").textContent = "Contratos";
   document.getElementById("page-desc").textContent = "";
@@ -7198,7 +7228,7 @@ function renderContratos(){
       <div class="table-wrap">
         <table>
           <thead><tr>
-            <th>Cliente</th><th style="text-align:right;">Faturamento do contrato</th><th style="text-align:right;">Faturamento do mês</th><th style="text-align:right;">Orçamento do mês</th><th style="text-align:right;">CMV médio</th><th>Vigência</th><th></th>
+            <th>Cliente</th><th style="text-align:right;">Faturamento do contrato</th><th style="text-align:right;">Faturamento do mês</th><th style="text-align:right;">Orçamento do mês</th><th style="text-align:right;">CMV médio</th><th style="text-align:right;">Estouro méd./volume</th><th>Vigência</th><th></th>
           </tr></thead>
           <tbody id="k-tbody-${un}"></tbody>
         </table>
@@ -7211,7 +7241,7 @@ function renderContratos(){
       <div class="table-wrap">
         <table>
           <thead><tr>
-            <th>Cliente</th><th style="text-align:right;">Faturamento do contrato</th><th style="text-align:right;">Faturamento do mês</th><th style="text-align:right;">Orçamento do mês</th><th style="text-align:right;">CMV médio</th><th>Vigência</th><th></th>
+            <th>Cliente</th><th style="text-align:right;">Faturamento do contrato</th><th style="text-align:right;">Faturamento do mês</th><th style="text-align:right;">Orçamento do mês</th><th style="text-align:right;">CMV médio</th><th style="text-align:right;">Estouro méd./volume</th><th>Vigência</th><th></th>
           </tr></thead>
           <tbody id="k-tbody-sem"></tbody>
         </table>
@@ -7219,7 +7249,7 @@ function renderContratos(){
     </div>` : ""}
   `;
 
-  function linhaCliente(id, c){
+  function linhaCliente(id, c, destaque){
     // 23/11/2026: contrato "pai" (tem filhos de fatura, ex. Aubicon Matriz com Aubicon CD) mostra o
     // total JÁ SOMADO com os filhos (é o que vai pra NF); contrato "filho" (ex. Aubicon CD) mostra só
     // o seu próprio número operacional, com um aviso de que soma na fatura de outro contrato — pra não
@@ -7227,6 +7257,11 @@ function renderContratos(){
     const vig = c.fatura_junto_com ? apurarContratoVigenciaTotal(id, c, almocoIdx, cafeIdx) : apurarContratoVigenciaTotalComGrupo(id, c, almocoIdx, cafeIdx);
     const apMes = contratoPainelMesSel ? apurarContrato(id, c, contratoPainelMesSel, almocoIdx, cafeIdx) : null;
     const plMes = contratoPainelMesSel ? apurarPlanejadoContrato(id, c, contratoPainelMesSel, almocoIdx, cafeIdx) : null;
+    // 11/12/2026, pedido do Marcelo: estouro de orçamento (custo real − orçado) por unidade de volume
+    // contratado, só nos meses em que o contrato de fato estourou — ver apurarEstouroVolumeContrato.
+    const estouro = apurarEstouroVolumeContrato(id, c, contratoPainelModo, contratoPainelMesSel, almocoIdx, cafeIdx);
+    const estouroTxt = estouro.valor !== null ? `${fmtMoney(estouro.valor)}/und` : '<span style="color:var(--text-faint);">—</span>';
+    const estouroSub = estouro.valor !== null && contratoPainelModo === "total" ? `<div style="font-size:11px; color:var(--text-faint);">${estouro.mesesEstourados} mês(es) estourado(s)</div>` : "";
     const vigTxt = (c.data_inicio || c.data_fim) ? `${fmtDataBr(c.data_inicio)} – ${fmtDataBr(c.data_fim)}` : '<span style="color:var(--text-faint);">—</span>';
     const aviso = contratoAvisoVigencia(c);
     const avisoCor = aviso ? (aviso.nivel === "critico" ? "var(--danger, #c0392b)" : aviso.nivel === "alerta" ? "var(--warning, #b58105)" : "var(--text-faint)") : null;
@@ -7234,13 +7269,18 @@ function renderContratos(){
     const faturaBadgeHtml = c.fatura_junto_com
       ? `<div style="font-size:11.5px; color:var(--text-faint); margin-top:2px;">fatura junto com ${escapeHtml(contratos.get(c.fatura_junto_com)?.nome_cliente || "—")}</div>`
       : (vig.filhos && vig.filhos.length ? `<div style="font-size:11.5px; color:var(--text-faint); margin-top:2px;">inclui ${vig.filhos.map(f => escapeHtml(f.nome)).join(", ")} (fatura)</div>` : "");
+    // 11/12/2026, pedido do Marcelo: destaca o melhor e o pior CMV médio de cada unidade (Matriz/Filial),
+    // calculado em updateTable() a partir do mesmo vig.cmv mostrado na coluna.
+    const destaqueStyle = destaque === "melhor" ? ' style="background:var(--ok-soft);"' : destaque === "pior" ? ' style="background:var(--critical-soft);"' : '';
+    const destaqueChip = destaque === "melhor" ? ' <span class="chip ok">melhor CMV</span>' : destaque === "pior" ? ' <span class="chip critical">pior CMV</span>' : '';
     return `
-            <tr>
-              <td class="name-cell">${escapeHtml(c.nome_cliente)}${!c.ativo ? ' <span class="chip neutral">inativo</span>' : ''}${faturaBadgeHtml}</td>
+            <tr${destaqueStyle}>
+              <td class="name-cell">${escapeHtml(c.nome_cliente)}${!c.ativo ? ' <span class="chip neutral">inativo</span>' : ''}${destaqueChip}${faturaBadgeHtml}</td>
               <td class="num-cell">${fmtMoney(vig.receita)}</td>
               <td class="num-cell">${apMes ? fmtMoney(apMes.receita) : "—"}</td>
               <td class="num-cell">${plMes ? fmtMoney(plMes.custo) : "—"}</td>
               <td class="num-cell">${vig.cmv!==null ? fmtPct(vig.cmv) : "—"}</td>
+              <td class="num-cell">${estouroTxt}${estouroSub}</td>
               <td style="font-size:12.5px; white-space:nowrap;">${vigTxt}${avisoHtml}</td>
               <td style="text-align:right; white-space:nowrap;"><button class="btn small ghost" data-open="${id}">abrir</button></td>
             </tr>`;
@@ -7260,10 +7300,27 @@ function renderContratos(){
     const porUnidade = { matriz: [], filial: [], sem: [] };
     rows.forEach(r => { (porUnidade[r[1].unidade === "filial" ? "filial" : r[1].unidade === "matriz" ? "matriz" : "sem"]).push(r); });
 
-    document.getElementById("k-tbody-matriz").innerHTML = porUnidade.matriz.map(([id,c]) => linhaCliente(id,c)).join("") || `<tr><td colspan="7" class="empty-state">Nenhum contrato encontrado.</td></tr>`;
-    document.getElementById("k-tbody-filial").innerHTML = porUnidade.filial.map(([id,c]) => linhaCliente(id,c)).join("") || `<tr><td colspan="7" class="empty-state">Nenhum contrato encontrado.</td></tr>`;
+    // 11/12/2026, pedido do Marcelo: acha o melhor (menor CMV) e o pior (maior CMV) contrato de cada
+    // unidade pra destacar na tabela — só entre contratos ativos e com CMV apurado (sem dado não entra
+    // na disputa), e só quando há pelo menos 2 pra comparar (senão "melhor"/"pior" não diz nada).
+    function melhorPiorDaLista(lista){
+      const comCmv = lista.filter(([, c]) => c.ativo).map(([id, c]) => {
+        const vig = c.fatura_junto_com ? apurarContratoVigenciaTotal(id, c, almocoIdx, cafeIdx) : apurarContratoVigenciaTotalComGrupo(id, c, almocoIdx, cafeIdx);
+        return { id, cmv: vig.cmv };
+      }).filter(r => r.cmv !== null);
+      if(comCmv.length < 2) return { melhorId: null, piorId: null };
+      let melhor = comCmv[0], pior = comCmv[0];
+      comCmv.forEach(r => { if(r.cmv < melhor.cmv) melhor = r; if(r.cmv > pior.cmv) pior = r; });
+      return { melhorId: melhor.id, piorId: pior.id };
+    }
+    const rankMatriz = melhorPiorDaLista(porUnidade.matriz);
+    const rankFilial = melhorPiorDaLista(porUnidade.filial);
+    function destaqueDe(rank, id){ return id === rank.melhorId ? "melhor" : id === rank.piorId ? "pior" : null; }
+
+    document.getElementById("k-tbody-matriz").innerHTML = porUnidade.matriz.map(([id,c]) => linhaCliente(id,c,destaqueDe(rankMatriz,id))).join("") || `<tr><td colspan="8" class="empty-state">Nenhum contrato encontrado.</td></tr>`;
+    document.getElementById("k-tbody-filial").innerHTML = porUnidade.filial.map(([id,c]) => linhaCliente(id,c,destaqueDe(rankFilial,id))).join("") || `<tr><td colspan="8" class="empty-state">Nenhum contrato encontrado.</td></tr>`;
     const tbodySem = document.getElementById("k-tbody-sem");
-    if(tbodySem) tbodySem.innerHTML = porUnidade.sem.map(([id,c]) => linhaCliente(id,c)).join("") || `<tr><td colspan="7" class="empty-state">Nenhum contrato encontrado.</td></tr>`;
+    if(tbodySem) tbodySem.innerHTML = porUnidade.sem.map(([id,c]) => linhaCliente(id,c)).join("") || `<tr><td colspan="8" class="empty-state">Nenhum contrato encontrado.</td></tr>`;
 
     content.querySelectorAll("[data-open]").forEach(b => b.addEventListener("click", () => openContratoModal(b.dataset.open)));
   }
