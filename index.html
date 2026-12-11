@@ -7303,11 +7303,21 @@ function renderContratos(){
     // 11/12/2026, pedido do Marcelo: acha o melhor (menor CMV) e o pior (maior CMV) contrato de cada
     // unidade pra destacar na tabela — só entre contratos ativos e com CMV apurado (sem dado não entra
     // na disputa), e só quando há pelo menos 2 pra comparar (senão "melhor"/"pior" não diz nada).
+    // Corrigido em 11/12/2026 (pedido do Marcelo): o CMV usado aqui é o da vigência TOTAL do contrato
+    // (mesmo da coluna "CMV médio"), mas isso sozinho deixava um contrato recém-criado (ex. Porto Seco,
+    // só a partir de dezembro) ganhar o "melhor CMV" mesmo olhando um mês em que ele nem existia ainda
+    // (ex. novembro) — poucos lançamentos deixam o CMV lifetime enganosamente bom/ruim, e comparar contra
+    // um mês que o contrato não viveu não faz sentido. Em modo "Mês", agora só entra na disputa quem
+    // teve lançamento de fato naquele mês (apurarContrato(...).registros>0); em modo "Total" exige
+    // receita apurada pelo sistema (não só histórico manual, que não tem custo pra formar CMV).
     function melhorPiorDaLista(lista){
       const comCmv = lista.filter(([, c]) => c.ativo).map(([id, c]) => {
         const vig = c.fatura_junto_com ? apurarContratoVigenciaTotal(id, c, almocoIdx, cafeIdx) : apurarContratoVigenciaTotalComGrupo(id, c, almocoIdx, cafeIdx);
-        return { id, cmv: vig.cmv };
-      }).filter(r => r.cmv !== null);
+        const participaNoPeriodo = contratoPainelModo === "mes"
+          ? (contratoPainelMesSel ? apurarContrato(id, c, contratoPainelMesSel, almocoIdx, cafeIdx).registros > 0 : false)
+          : vig.receitaSistema > 0;
+        return { id, cmv: vig.cmv, participaNoPeriodo };
+      }).filter(r => r.cmv !== null && r.participaNoPeriodo);
       if(comCmv.length < 2) return { melhorId: null, piorId: null };
       let melhor = comCmv[0], pior = comCmv[0];
       comCmv.forEach(r => { if(r.cmv < melhor.cmv) melhor = r; if(r.cmv > pior.cmv) pior = r; });
