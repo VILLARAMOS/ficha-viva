@@ -572,8 +572,6 @@ table.cardapio-table .autocomplete{position:relative;}
     <div class="nav-group">
       <div class="group-label">Comercial</div>
       <button class="nav-btn" data-view="contratos" title="Contratos"><i class="ico" data-lucide="file-signature"></i><span class="label">Contratos</span></button>
-      <button class="nav-btn" data-view="eventos" title="Eventos"><i class="ico" data-lucide="calendar"></i><span class="label">Eventos</span></button>
-      <button class="nav-btn" data-view="incidencia" title="Incidência"><i class="ico" data-lucide="triangle-alert"></i><span class="label">Incidência</span></button>
       <button class="nav-btn" data-view="vendas" title="Vendas"><i class="ico" data-lucide="trending-up"></i><span class="label">Vendas</span></button>
       <button class="nav-btn" data-view="faturamento" title="Faturamento apurado"><i class="ico" data-lucide="receipt"></i><span class="label">Faturamento apurado</span></button>
     </div>
@@ -590,6 +588,7 @@ table.cardapio-table .autocomplete{position:relative;}
       <div class="group-label">Em construção</div>
       <button class="nav-btn" data-view="desperdicio" title="Desperdício"><i class="ico" data-lucide="trash-2"></i><span class="label">Desperdício</span></button>
       <button class="nav-btn" data-view="suprimento" title="Suprimento"><i class="ico" data-lucide="package-plus"></i><span class="label">Suprimento</span></button>
+      <button class="nav-btn" data-view="pedidosinternos" title="Pedidos Internos"><i class="ico" data-lucide="inbox"></i><span class="label">Pedidos Internos</span></button>
     </div>
 
     <div class="nav-group">
@@ -713,6 +712,7 @@ const VIEWS = {
   pcp: renderPCP,
   desperdicio: renderDesperdicio,
   suprimento: renderSuprimento,
+  pedidosinternos: () => renderEmConstrucao("Pedidos Internos", "inbox"),
   ajuda: renderAjuda,
 };
 
@@ -1923,7 +1923,7 @@ const VIEW_AREA = {
   desperdicio: 'desperdicio'
 };
 function possoVerView(view){
-  if(view === 'ajuda' || view === 'inicio') return true;
+  if(view === 'ajuda' || view === 'inicio' || view === 'pedidosinternos') return true;
   if(meusAcessos.diretoria) return true;
   if(view === 'painel') return temAcesso('faturamento','leitura') || temAcesso('compras','leitura') || temAcesso('pcp','leitura');
   const area = VIEW_AREA[view];
@@ -5468,6 +5468,7 @@ function renderCardapio(){
       ${!(grupo==='cafe'?CAFE_NUMS:(grupo==='marmita'?MARMITA_NUMS:REFEICAO_NUMS)).includes(cardapioNumSel) ? `<button class="btn danger" id="btn-excluir-numero" title="Excluir este número (só remove o registro, não o conteúdo já lançado)">🗑 Excluir número</button>` : ""}
       <select id="card-semana">${semanasDisponiveis.map(s => `<option value="${s}" ${s===cardapioSemanaSel?"selected":""}>${escapeHtml(rotuloSemana(s))} (${intervaloSemana(s)})</option>`).join("")}</select>
       <button class="btn" id="btn-nova-semana" title="Criar nova semana para este cardápio">+ Nova semana</button>
+      <button class="btn" id="btn-ir-incidencia" title="Abrir a tela de Incidência (mapa de carnes e classificação de proteína)">⚠ Incidência</button>
       <div class="seg-toggle">
         <button type="button" data-tab="refeicao" class="${cardapioTabSel==="refeicao"?"active":""}">Refeição</button>
         <button type="button" data-tab="marmita" class="${cardapioTabSel==="marmita"?"active":""}">Marmita</button>
@@ -5496,6 +5497,7 @@ function renderCardapio(){
   const btnExcluirNumero = document.getElementById("btn-excluir-numero");
   if(btnExcluirNumero) btnExcluirNumero.addEventListener("click", () => excluirNumeroCardapioExtra(grupo, cardapioNumSel));
   document.getElementById("btn-nova-semana").addEventListener("click", () => fluxoNovaSemana(grupo, cardapioNumSel));
+  document.getElementById("btn-ir-incidencia").addEventListener("click", () => goToView("incidencia"));
   const btnSugerir = document.getElementById("btn-sugerir-semana");
   if(btnSugerir) btnSugerir.addEventListener("click", () => abrirSugestaoSemanaModal(grupo, cardapioNumSel, cardapioSemanaSel));
   document.getElementById("btn-copiar-semana").addEventListener("click", () => abrirCopiarSemanaModal(grupo, cardapioNumSel, cardapioSemanaSel));
@@ -9675,9 +9677,12 @@ function renderVendas(){
 
   const content = getContentFresh();
   content.innerHTML = `
-    <div class="seg-toggle" id="vd-tabs" style="margin-bottom:14px; width:fit-content;">
-      <button type="button" data-tab="lancamento" class="${vendaTabSel==="lancamento"?"active":""}">Lançamento</button>
-      <button type="button" data-tab="fechamento" class="${vendaTabSel==="fechamento"?"active":""}">Fechamento de semanas</button>
+    <div class="menu-controls" style="margin-bottom:14px;">
+      <div class="seg-toggle" id="vd-tabs" style="width:fit-content;">
+        <button type="button" data-tab="lancamento" class="${vendaTabSel==="lancamento"?"active":""}">Lançamento</button>
+        <button type="button" data-tab="fechamento" class="${vendaTabSel==="fechamento"?"active":""}">Fechamento de semanas</button>
+      </div>
+      <button class="btn" id="btn-ir-eventos" title="Abrir a tela de Eventos (produção pontual faturada fora do cardápio padrão)">📅 Eventos</button>
     </div>
     <div id="vd-body"></div>
   `;
@@ -9685,6 +9690,7 @@ function renderVendas(){
     const b = e.target.closest("button[data-tab]"); if(!b) return;
     vendaTabSel = b.dataset.tab; renderVendas();
   });
+  document.getElementById("btn-ir-eventos").addEventListener("click", () => goToView("eventos"));
 
   if(vendaTabSel === "fechamento") renderTabFechamentoSemanas();
   else renderTabLancamento();
