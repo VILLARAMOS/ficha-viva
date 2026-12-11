@@ -16578,6 +16578,14 @@ let pcpReqClientesSel = null;
 // tocou no painel.
 let pcpQuantDiasSel = new Set();
 let pcpQuantClientesSel = null;
+// clientes selecionados em Substituições (11/12/2026, pedido do Marcelo: "selecionar as empresas para gerar
+// a lista de substituição, só clientes selecionados aparecem na lista") — mesmo padrão de pcpReqClientesSel
+// (Set de contratoId, ou null = "Grupo inteiro"). Decisão confirmada com o Marcelo (avisado do risco): ao
+// contrário da Requisição do estoque, aqui o filtro esconde o cliente da TELA INTEIRA — grade de
+// lançamento, painel RB Bragantino e o impresso "Imprimir lista de substituições" — não só do impresso.
+// Risco assumido por ele: esquecer de voltar pra "Grupo inteiro" pode fazer sumir da tela um cliente que
+// ligou pedindo substituição, sem nenhum aviso.
+let pcpSubstClientesSel = null;
 // 11/11/2026 (pedido do Marcelo, "layout igual Produção da cozinha"): pcpAcgDiasSel passou a ter DUPLO
 // papel — além de decidir em quais dias as ações (baixa/imprimir/etiquetas) atuam (como já era), agora
 // também decide QUAIS dias ganham painel no Preparo da semana (antes sempre mostrava os 7 dias, inclusive
@@ -17034,12 +17042,15 @@ function pcpImprimirProteinasRbHtml(resCompletos){
     <tbody>${linhas.map(linhaHtml).join("")}</tbody>
   </table>`;
 }
-function pcpImprimirControleProteinas(resPorDia){
+// `clienteFiltro` (11/12/2026, opcional): mesmo Set do painel "Clientes" da tela (pcpSubstClientesSel via
+// substClienteFiltro) — recalcula com ele pra "Imprimir lista de substituições" sair só com as empresas
+// selecionadas, mesmo filtro que a grade em tela já aplica.
+function pcpImprimirControleProteinas(resPorDia, clienteFiltro){
   const diasHtml = resPorDia.map(({listaRes}) => {
     const base = listaRes[0];
     // recalcula SEM filtro de serviço — a tabela sai pra TODOS os turnos (pedido do PCP), mesmo que a tela
     // esteja filtrada em só 1 turno no momento em que a pessoa clicou em imprimir.
-    const resCompletos = listaRes.map(r => pcpCalcularDia(r.semana, r.dia, r.unidade, null));
+    const resCompletos = listaRes.map(r => pcpCalcularDia(r.semana, r.dia, r.unidade, null, clienteFiltro));
     const blocosTurno = PCP_TURNOS.filter(t => t.id !== "todos").map(t => {
       const linhas = resCompletos.flatMap(r => pcpControleProteinasLinhas(r, t.id));
       if(!linhas.length) return "";
@@ -21012,7 +21023,7 @@ function pcpSubstGradeBlocoHtml(res, itens){
 // matriz/filial — igual já era por dia). Painel "Dias da semana" e painel "Clientes" (visual igual à
 // Produção da cozinha, mas SEM filtro de cliente — decisão explícita do Marcelo) entram aqui, antes da
 // grade. "Clientes" é só informativo: mostra nomes, não tem seleção nem afeta quem aparece na grade.
-function pcpSubstituicoesHtml(resPorDia, unidadeFiltro){
+function pcpSubstituicoesHtml(resPorDia, unidadeFiltro, contratosMatriz, contratosFilial, idsUnidade, clienteFiltro, clientesSelRaw){
   const semana = resPorDia[0].listaRes[0].semana;
   const multiDia = resPorDia.length > 1;
   const diasPanel = `
@@ -21028,16 +21039,22 @@ function pcpSubstituicoesHtml(resPorDia, unidadeFiltro){
       </div>
     </div>
   </div>`;
-  const contratosMatrizSubst = [...contratos.entries()].filter(([, c]) => c.ativo !== false && c.unidade === "matriz").sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente)));
-  const contratosFilialSubst = [...contratos.entries()].filter(([, c]) => c.ativo !== false && c.unidade === "filial").sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente)));
-  // caixa da unidade fora do filtro atual fica exposta, só pra consulta (grid2-box-dim, mesmo padrão de
-  // Compras/Produção) — "todos" (Ambas) deixa as duas ativas, já que a grade mostra as duas de qualquer jeito.
+  // 11/12/2026, pedido do Marcelo: painel "Clientes" deixou de ser só informativo — virou filtro de verdade
+  // (mesmo padrão clicável de pcpReqFiltrosHtml/pcpAcgFiltrosHtml: atalho Grupo inteiro/Matriz/Filial + chip
+  // por cliente + "Limpar seleção"). Decisão confirmada com o Marcelo (avisado do risco): o filtro esconde o
+  // cliente não selecionado da GRADE DE LANÇAMENTO também, não só do impresso — ver nota em pcpSubstClientesSel.
+  // "ativa" segue a mesma regra de pcpReqFiltrosHtml: caixa fora da unidade escolhida no topo fica dim/
+  // desabilitada, exceto em "Grupo inteiro" (unidadeFiltro null), onde as duas ficam ativas — a grade mostra
+  // as duas unidades lado a lado nesse caso (ver resPorDiaSubst/listaRes em renderPCP).
   const grupoClientesSubstHtml = (titulo, lista, unidadeKey) => {
     const ativa = !unidadeFiltro || unidadeFiltro === unidadeKey;
     return `<div class="grid2-box ${ativa?"":"grid2-box-dim"}">
-      <div class="footnote" style="margin:0 0 8px; font-weight:600;">${escapeHtml(titulo)} (${lista.length})</div>
+      <div class="footnote" style="margin:0 0 8px; font-weight:600; display:flex; justify-content:space-between; align-items:center;">
+        <span>${escapeHtml(titulo)} (${lista.length})</span>
+        ${ativa ? `<span class="hint" style="margin:0;">${lista.filter(([id]) => clienteFiltro.has(id)).length} de ${lista.length} selecionados</span>` : `<span class="hint" style="margin:0;">não selecionada</span>`}
+      </div>
       ${lista.length ? `<div class="kk-dias-chips" style="flex-wrap:wrap;">
-        ${lista.map(([,c]) => `<span class="chip-dia" style="cursor:default;">${escapeHtml(c.nome_cliente)}</span>`).join("")}
+        ${lista.map(([id,c]) => `<button type="button" class="chip-dia ${ativa?"pcp-subst-cli-chip":""} ${ativa && clienteFiltro.has(id)?"on":""}" data-id="${id}" ${ativa?"":"disabled"}>${escapeHtml(c.nome_cliente)}</button>`).join("")}
       </div>` : `<div class="footnote">Nenhum contrato ativo.</div>`}
     </div>`;
   };
@@ -21045,18 +21062,19 @@ function pcpSubstituicoesHtml(resPorDia, unidadeFiltro){
   <div class="panel" style="margin-bottom:14px;">
     <div class="panel-head">
       <h3>Clientes</h3>
-      <span class="hint">${contratosMatrizSubst.length + contratosFilialSubst.length} no grupo</span>
+      <span class="hint">${clienteFiltro.size} de ${idsUnidade.length}</span>
     </div>
     <div class="panel-body">
-      <div class="footnote" style="margin:0 0 10px;">Informativo — a grade sempre lança pra todo o grupo atendido no(s) dia(s)/unidade(s) marcados, sem filtro por cliente.</div>
+      <div class="footnote" style="margin:0 0 10px;">Filtra a grade de lançamento abaixo, o painel "Proteínas do dia — RB Bragantino" e a impressão "Imprimir lista de substituições" — pra gerar a lista só de algumas empresas. Cliente fora da seleção some da tela inteira: confira se voltou pra "Grupo inteiro" antes de lançar substituição de alguém que não aparece aqui.</div>
       <div class="kk-dias-chips" style="margin-bottom:10px; flex-wrap:wrap; align-items:center;">
-        <button type="button" class="chip-dia ${!unidadeFiltro?"on":""}" data-subst-atalho="todos">Grupo inteiro (${contratosMatrizSubst.length + contratosFilialSubst.length})</button>
-        <button type="button" class="chip-dia ${unidadeFiltro==="matriz"?"on":""}" data-subst-atalho="matriz">Matriz (${contratosMatrizSubst.length})</button>
-        <button type="button" class="chip-dia ${unidadeFiltro==="filial"?"on":""}" data-subst-atalho="filial">Filial (${contratosFilialSubst.length})</button>
+        <button type="button" class="chip-dia ${!unidadeFiltro?"on":""}" data-subst-atalho="todos">Grupo inteiro (${contratosMatriz.length + contratosFilial.length})</button>
+        <button type="button" class="chip-dia ${unidadeFiltro==="matriz"?"on":""}" data-subst-atalho="matriz">Matriz (${contratosMatriz.length})</button>
+        <button type="button" class="chip-dia ${unidadeFiltro==="filial"?"on":""}" data-subst-atalho="filial">Filial (${contratosFilial.length})</button>
+        <button type="button" class="btn small ghost" id="pcp-subst-cli-limpar" ${clientesSelRaw===null?"disabled":""} style="margin-left:6px;">Limpar seleção</button>
       </div>
       <div class="grid2">
-        ${grupoClientesSubstHtml("Matriz", contratosMatrizSubst, "matriz")}
-        ${grupoClientesSubstHtml("Filial", contratosFilialSubst, "filial")}
+        ${grupoClientesSubstHtml("Matriz", contratosMatriz, "matriz")}
+        ${grupoClientesSubstHtml("Filial", contratosFilial, "filial")}
       </div>
     </div>
   </div>`;
@@ -21098,7 +21116,7 @@ function pcpSubstituicoesHtml(resPorDia, unidadeFiltro){
       ${multiDia ? `<div class="panel-head" style="margin:0 0 10px; border:none;"><h3 style="font-size:15px;">${DIA_LABEL[dia]}</h3></div>` : ""}
       ${listaRes.map(res => pcpRbProteinasHtml(res) + pcpSubstGradeBlocoHtml(res, itens)).join(`<div style="height:14px;"></div>`)}
     </div>`).join(`<div style="height:22px;"></div>`);
-  const resumoSemana = pcpSubstCustoSemana(resPorDia.flatMap(d => d.listaRes));
+  const resumoSemana = pcpSubstCustoSemana(resPorDia.flatMap(d => d.listaRes), clienteFiltro);
   const resumoHtml = resumoSemana.pessoas ? `<div class="panel" style="margin-bottom:14px;"><div class="panel-body">
       <div class="panel-head" style="border:none; padding:0 0 8px;"><h3 style="font-size:14px;">Custo de substituição — fechamento da semana</h3></div>
       <div style="display:flex; gap:24px; flex-wrap:wrap; margin-bottom:10px;">
@@ -21126,13 +21144,18 @@ function pcpSubstituicoesHtml(resPorDia, unidadeFiltro){
 // 20/10/2026, pedido do Marcelo ("pode somar no fechamento da semana"). Lê do cache GLOBAL
 // (pcpSubstituicoesPorContrato, carregado 1x no boot e recarregado após salvar), não do cache de PCP por
 // dia — assim soma a semana inteira, não só o dia selecionado na tela.
-function pcpSubstCustoSemana(listaRes){
+// `clienteFiltro` (11/12/2026, opcional — null/undefined = sem filtro, mantém todas as chamadas antigas):
+// quando vem um Set, soma só os contratos selecionados no painel "Clientes" de Substituições — mesmo filtro
+// que já chegou em `listaRes` via pcpCalcularDia, só que esta função lê o cache GLOBAL por contrato (não
+// `res.clientes`), então precisa do próprio filtro de novo.
+function pcpSubstCustoSemana(listaRes, clienteFiltro){
   const semana = listaRes[0].semana;
   const unidades = new Set(listaRes.map(r => r.unidade));
   const porFicha = new Map(); // fichaId -> {pessoas, custo}
   let custo = 0, pessoas = 0;
-  pcpSubstituicoesPorContrato.forEach(lst => lst.forEach(s => {
+  pcpSubstituicoesPorContrato.forEach((lst, contratoId) => lst.forEach(s => {
     if(s.semana !== semana || !unidades.has(s.unidade)) return;
+    if(clienteFiltro && !clienteFiltro.has(contratoId)) return;
     const c = custoSubstituicao(s);
     custo += c; pessoas += s.pessoas || 0;
     const f = porFicha.get(s.fichaId) || { pessoas: 0, custo: 0 };
@@ -21177,7 +21200,7 @@ function pcpSubstMarcarSuja(inp){
 // (unidadeFiltro, resPorDia) — resPorDia = [{dia, listaRes}], 1 entrada por dia marcado em pcpSubstDiasSel.
 // Cada célula da grade carrega o próprio `data-dia` (ver pcpSubstGradeBlocoHtml), então salvar/ler usa o dia
 // DO INPUT, não um closure único — é o que permite vários dias na mesma tela sem misturar lançamentos.
-function pcpSubstituicoesBind(content, semana, unidadeFiltro, resPorDia){
+function pcpSubstituicoesBind(content, semana, unidadeFiltro, resPorDia, idsUnidade, clienteFiltro){
   // 09/11/2026: liga o painel de "Composições completas da semana" (mesmo HTML/bind da aba Cardápio,
   // ver composicoesSemanaPainelBind) — delegado no mesmo `content`, então os seletores/inputs do painel
   // (dentro do <details> montado por pcpSubstituicoesHtml) funcionam igual aqui.
@@ -21239,14 +21262,28 @@ function pcpSubstituicoesBind(content, semana, unidadeFiltro, resPorDia){
     if(tabela) pcpSubstRecalcularTabela(tabela);
     pcpSubstMarcarSuja(inp);
   });
-  // atalhos Grupo inteiro/Matriz/Filial do painel "Clientes" (10/11/2026) — só trocam pcpUnidadeSel, igual
-  // ao #pcp-uni-tabs genérico (que fica escondido em Substituições); NÃO existe filtro de cliente aqui.
+  // atalhos Grupo inteiro/Matriz/Filial do painel "Clientes" (10/11/2026) — trocam pcpUnidadeSel, igual ao
+  // #pcp-uni-tabs genérico (que fica escondido em Substituições). 11/12/2026: ao trocar de unidade, some
+  // com a seleção individual de clientes (volta pra "Grupo inteiro" da unidade nova) — mesmo padrão de
+  // pcpReqClientesSel/pcpAcgClientesSel nos atalhos equivalentes de outras sub-abas.
   content.addEventListener("click", e => {
     const bAtalho = e.target.closest("button[data-subst-atalho]");
     if(!bAtalho) return;
     pcpUnidadeSel = bAtalho.dataset.substAtalho;
+    pcpSubstClientesSel = null;
     renderPCP();
   });
+  // chip por cliente + "Limpar seleção" do painel "Clientes" (11/12/2026, pedido do Marcelo: "selecionar as
+  // empresas para gerar a lista de substituição") — mesmo padrão de .pcp-req-cli-chip/#pcp-req-cli-limpar.
+  content.querySelectorAll(".pcp-subst-cli-chip").forEach(b => b.addEventListener("click", () => {
+    const id = b.dataset.id;
+    const base = pcpSubstClientesSel === null ? new Set(idsUnidade) : new Set(pcpSubstClientesSel);
+    if(base.has(id)) base.delete(id); else base.add(id);
+    pcpSubstClientesSel = base;
+    renderPCP();
+  }));
+  const btnSubstCliLimpar = document.getElementById("pcp-subst-cli-limpar");
+  if(btnSubstCliLimpar) btnSubstCliLimpar.addEventListener("click", () => { pcpSubstClientesSel = null; renderPCP(); });
   content.addEventListener("click", async e => {
     // 10/11/2026 (pedido do Marcelo): botão único "Imprimir lista de substituições" — imprime no formato
     // "Controle de proteínas" E já marca cada dia/unidade impresso como revisado (substitui o antigo
@@ -21261,7 +21298,7 @@ function pcpSubstituicoesBind(content, semana, unidadeFiltro, resPorDia){
     // As gravações de "revisado" (uma por dia) passaram a rodar em paralelo, depois da janela já aberta.
     const btnImprimirLista = e.target.closest("button[data-subst-imprimir-lista]");
     if(btnImprimirLista){
-      pcpImprimirControleProteinas(resPorDia);
+      pcpImprimirControleProteinas(resPorDia, clienteFiltro);
       await Promise.all(resPorDia.map(({dia}) => pcpMarcarSubstituicoesRevisadas(semana, dia, unidadeFiltro)));
       renderPCP();
       return;
@@ -22022,6 +22059,21 @@ async function renderPCP(){
   // Substituições (16/10/2026, Tarefa 11): a grade sempre mostra 1 bloco por unidade REAL (nunca soma
   // Matriz+Filial numa tabela só, mesmo padrão de pcpProducaoAmbasHtml) — então em "Ambas" precisa dos dois
   // `res` separados, igual Produção já faz com `listaRes`.
+  // Clientes de Substituições (11/12/2026, pedido do Marcelo: "selecionar as empresas para gerar a lista de
+  // substituição") — mesmo padrão de prodContratosUnidade/prodClienteFiltro acima, mas as DUAS caixas
+  // (Matriz e Filial) ficam sempre visíveis, igual já era o painel informativo (Substituições nunca
+  // restringiu a caixa Clientes a 1 unidade só, mesmo com Matriz ou Filial escolhida no topo). `substClienteFiltro`
+  // vai direto pro 5º parâmetro de pcpCalcularDia (mesmo mecanismo de prodClienteFiltro) — como cada `res` já
+  // nasce só com os clientes selecionados, a grade (pcpSubstGradeBlocoHtml), o painel RB Bragantino
+  // (pcpRbProteinasHtml) e a impressão (pcpControleProteinasLinhas/pcpImprimirProteinasRbHtml) herdam o
+  // filtro de graça, sem precisar filtrar de novo em cada um.
+  const substContratosMatriz = ehSubst ? [...contratos.entries()].filter(([, c]) => c.ativo !== false && c.unidade === "matriz").sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente))) : [];
+  const substContratosFilial = ehSubst ? [...contratos.entries()].filter(([, c]) => c.ativo !== false && c.unidade === "filial").sort((a,b) => normalizeText(a[1].nome_cliente).localeCompare(normalizeText(b[1].nome_cliente))) : [];
+  const substIdsMatriz = substContratosMatriz.map(([id]) => id);
+  const substIdsFilial = substContratosFilial.map(([id]) => id);
+  const substIdsUnidade = !unidadeFiltro ? [...substIdsMatriz, ...substIdsFilial] : (unidadeFiltro === "matriz" ? substIdsMatriz : substIdsFilial);
+  const substSelIds = pcpSubstClientesSel === null ? substIdsUnidade : substIdsUnidade.filter(id => pcpSubstClientesSel.has(id));
+  const substClienteFiltro = new Set(substSelIds);
   // seleção multi-dia de Substituições (10/11/2026) — mesma semeadura de pcpProdDiasSel: se a sessão ainda
   // não tocou no seletor, abre só com o dia do toggle do topo (pcpDiaSel).
   if(ehSubst && !pcpSubstDiasSel.size) pcpSubstDiasSel.add(pcpDiaSel);
@@ -22030,7 +22082,7 @@ async function renderPCP(){
   // tabela só (mesmo padrão de pcpProducaoAmbasHtml/listaRes), então em "Ambas" cada dia tem 2 `res`.
   const resPorDiaSubst = ehSubst ? substDiasAtivos.map(d => ({
     dia: d,
-    listaRes: unidadeFiltro ? [pcpCalcularDia(pcpSemanaSel, d, unidadeFiltro, null)] : ["matriz", "filial"].map(u => pcpCalcularDia(pcpSemanaSel, d, u, null))
+    listaRes: unidadeFiltro ? [pcpCalcularDia(pcpSemanaSel, d, unidadeFiltro, null, substClienteFiltro)] : ["matriz", "filial"].map(u => pcpCalcularDia(pcpSemanaSel, d, u, null, substClienteFiltro))
   })) : null;
   // Ajustes do dia (11/11/2026, pedido do Marcelo: "mesmo padrão de caixas de Substituições" pros dias da
   // semana e clientes) — mesma semeadura multi-dia de pcpSubstDiasSel/pcpProdDiasSel acima. Diferente de
@@ -22348,7 +22400,7 @@ async function renderPCP(){
           {label:"Revisão pendente", valor: pendenciasPorDia.length ? pendenciasPorDia.map(x => `${DIA_LABEL[x.dia].slice(0,3)}: ${x.unidades.map(u=>nomeUnidadeCompra(u)).join(" e ")}`).join(" · ") : "Nenhuma", ok: !pendenciasPorDia.length}
         ];
       })()) +
-      pcpSubstituicoesHtml(resPorDiaSubst, unidadeFiltro)
+      pcpSubstituicoesHtml(resPorDiaSubst, unidadeFiltro, substContratosMatriz, substContratosFilial, substIdsUnidade, substClienteFiltro, pcpSubstClientesSel)
     ) : ehAjustes ? ((() => {
       // 11/11/2026, pedido do Marcelo ("mesmo padrão de caixas de Substituições"): painel "Dias da semana"
       // (multi-seleção, mesma classe kk-dias-chips/chip-dia, reaproveita o id pcp-dia-tabs igual Substituições/
@@ -23099,7 +23151,7 @@ async function renderPCP(){
     if(btnCafeCliLimpar) btnCafeCliLimpar.addEventListener("click", () => { pcpCafeClientesSel = null; renderPCP(); });
     pcpCafeBind(content, unidadeFiltro, pcpDataSel, pcpDiaLabelSel, pcpSemanaSel);
   } else if(ehSubst){
-    pcpSubstituicoesBind(content, pcpSemanaSel, unidadeFiltro, resPorDiaSubst);
+    pcpSubstituicoesBind(content, pcpSemanaSel, unidadeFiltro, resPorDiaSubst, substIdsUnidade, substClienteFiltro);
   } else if(ehAjustes){
     // Clientes (11/11/2026, mesmo padrão de Produção): atalhos trocam a unidade do topo e sempre voltam
     // pcpAjustesClientesSel pra null ("todos" da unidade nova); chip individual e "Limpar seleção" operam
