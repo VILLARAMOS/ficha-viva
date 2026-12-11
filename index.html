@@ -7158,27 +7158,34 @@ function apurarContratoVigenciaTotalComGrupo(id, ct, almocoIdx, cafeIdx){
   return { ...base, receita, custo, cmv: receita > 0 ? custo / receita : null, filhos: detalhe };
 }
 
-// 11/12/2026, pedido do Marcelo: pra cada contrato, quando o custo real do mês ultrapassa o Orçamento do
-// mês, calcula quanto isso representa por unidade de volume contratado (quantidade planejada) — assim dá
-// pra comparar o estouro de contratos grandes e pequenos na mesma régua, em vez de só o R$ absoluto.
-// Em modo "mês": olha só o mês selecionado (se não estourou, ou não tem dado, retorna null). Em modo
-// "total": soma o estouro (custo − orçado) e o volume de TODOS os meses em que o contrato estourou e
-// divide um pelo outro (média ponderada pelo volume) — meses que não estouraram não entram na conta,
-// nem a favor nem contra.
-function apurarEstouroVolumeContrato(id, ct, modo, mesId, almocoIdx, cafeIdx){
-  const meses = modo === "mes" ? (mesId ? [mesId] : []) : mesesComDadoAteAgora().map(m => m.id);
-  let estouroAcum = 0, volumeAcum = 0, mesesEstourados = 0;
-  meses.forEach(m => {
-    const ap = apurarContrato(id, ct, m, almocoIdx, cafeIdx);
-    const pl = apurarPlanejadoContrato(id, ct, m, almocoIdx, cafeIdx);
-    if(ap.custoTotal > pl.custo && pl.quantidade > 0){
-      estouroAcum += (ap.custoTotal - pl.custo);
-      volumeAcum += pl.quantidade;
-      mesesEstourados++;
+// 11/12/2026, pedido do Marcelo (corrigido no mesmo dia): em vez de olhar contrato por contrato, rateia
+// o ESTOURO DO ORÇAMENTO DO MÊS inteiro da unidade (custo real somado de todos os clientes − orçamento
+// somado de todos eles) proporcionalmente ao faturamento de cada cliente — quanto maior o faturamento
+// do cliente no mês, maior a fatia do estouro atribuída a ele. Por construção, a soma da coluna em todos
+// os clientes da unidade bate exatamente com o estouro total do mês (ou do período inteiro, em modo
+// Total — soma mês a mês, porque a participação de cada cliente no faturamento muda de mês pra mês).
+// Mês sem estouro no agregado não distribui nada; contrato sem faturamento naquele mês não recebe fatia
+// (não entra no Map — tratado como "sem contribuição", não como R$0 — ver uso em linhaCliente).
+function calcularEstourosOrcamento(listaCompleta, modo, mesSel, almocoIdx, cafeIdx){
+  const mapa = new Map();
+  const meses = modo === "mes" ? (mesSel ? [mesSel] : []) : mesesComDadoAteAgora().map(m => m.id);
+  meses.forEach(mesId => {
+    let totalCusto = 0, totalOrcado = 0, totalFaturamento = 0;
+    const porContrato = listaCompleta.map(([id, c]) => {
+      const ap = apurarContrato(id, c, mesId, almocoIdx, cafeIdx);
+      const pl = apurarPlanejadoContrato(id, c, mesId, almocoIdx, cafeIdx);
+      totalCusto += ap.custoTotal; totalOrcado += pl.custo; totalFaturamento += ap.receita;
+      return { id, receita: ap.receita };
+    });
+    const estouroMes = totalCusto - totalOrcado;
+    if(estouroMes > 0 && totalFaturamento > 0){
+      porContrato.forEach(r => {
+        if(r.receita <= 0) return;
+        mapa.set(r.id, (mapa.get(r.id) || 0) + estouroMes * (r.receita / totalFaturamento));
+      });
     }
   });
-  if(volumeAcum <= 0) return { valor: null, mesesEstourados: 0 };
-  return { valor: estouroAcum / volumeAcum, mesesEstourados };
+  return mapa;
 }
 
 function renderContratos(){
@@ -7228,7 +7235,7 @@ function renderContratos(){
       <div class="table-wrap">
         <table>
           <thead><tr>
-            <th>Cliente</th><th style="text-align:right;">Faturamento do contrato</th><th style="text-align:right;">Faturamento do mês</th><th style="text-align:right;">Orçamento do mês</th><th style="text-align:right;">CMV médio</th><th style="text-align:right;">Estouro méd./volume</th><th>Vigência</th><th></th>
+            <th>Cliente</th><th style="text-align:right;">Faturamento do contrato</th><th style="text-align:right;">Faturamento do mês</th><th style="text-align:right;">Orçamento do mês</th><th style="text-align:right;">CMV médio</th><th style="text-align:right;">Estouro de orçamento</th><th>Vigência</th><th></th>
           </tr></thead>
           <tbody id="k-tbody-${un}"></tbody>
         </table>
@@ -7241,7 +7248,7 @@ function renderContratos(){
       <div class="table-wrap">
         <table>
           <thead><tr>
-            <th>Cliente</th><th style="text-align:right;">Faturamento do contrato</th><th style="text-align:right;">Faturamento do mês</th><th style="text-align:right;">Orçamento do mês</th><th style="text-align:right;">CMV médio</th><th style="text-align:right;">Estouro méd./volume</th><th>Vigência</th><th></th>
+            <th>Cliente</th><th style="text-align:right;">Faturamento do contrato</th><th style="text-align:right;">Faturamento do mês</th><th style="text-align:right;">Orçamento do mês</th><th style="text-align:right;">CMV médio</th><th style="text-align:right;">Estouro de orçamento</th><th>Vigência</th><th></th>
           </tr></thead>
           <tbody id="k-tbody-sem"></tbody>
         </table>
@@ -7249,7 +7256,7 @@ function renderContratos(){
     </div>` : ""}
   `;
 
-  function linhaCliente(id, c, destaque){
+  function linhaCliente(id, c, destaque, estouroValor){
     // 23/11/2026: contrato "pai" (tem filhos de fatura, ex. Aubicon Matriz com Aubicon CD) mostra o
     // total JÁ SOMADO com os filhos (é o que vai pra NF); contrato "filho" (ex. Aubicon CD) mostra só
     // o seu próprio número operacional, com um aviso de que soma na fatura de outro contrato — pra não
@@ -7257,11 +7264,10 @@ function renderContratos(){
     const vig = c.fatura_junto_com ? apurarContratoVigenciaTotal(id, c, almocoIdx, cafeIdx) : apurarContratoVigenciaTotalComGrupo(id, c, almocoIdx, cafeIdx);
     const apMes = contratoPainelMesSel ? apurarContrato(id, c, contratoPainelMesSel, almocoIdx, cafeIdx) : null;
     const plMes = contratoPainelMesSel ? apurarPlanejadoContrato(id, c, contratoPainelMesSel, almocoIdx, cafeIdx) : null;
-    // 11/12/2026, pedido do Marcelo: estouro de orçamento (custo real − orçado) por unidade de volume
-    // contratado, só nos meses em que o contrato de fato estourou — ver apurarEstouroVolumeContrato.
-    const estouro = apurarEstouroVolumeContrato(id, c, contratoPainelModo, contratoPainelMesSel, almocoIdx, cafeIdx);
-    const estouroTxt = estouro.valor !== null ? `${fmtMoney(estouro.valor)}/und` : '<span style="color:var(--text-faint);">—</span>';
-    const estouroSub = estouro.valor !== null && contratoPainelModo === "total" ? `<div style="font-size:11px; color:var(--text-faint);">${estouro.mesesEstourados} mês(es) estourado(s)</div>` : "";
+    // 11/12/2026, pedido do Marcelo: estouroValor já vem pronto de updateTable() — é a fatia deste
+    // cliente no estouro do orçamento da unidade inteira (ver calcularEstourosOrcamento), rateada pelo
+    // faturamento. Sem entrada no Map = sem contribuição (mês não estourou, ou cliente sem faturamento).
+    const estouroTxt = estouroValor !== undefined ? fmtMoney(estouroValor) : '<span style="color:var(--text-faint);">—</span>';
     const vigTxt = (c.data_inicio || c.data_fim) ? `${fmtDataBr(c.data_inicio)} – ${fmtDataBr(c.data_fim)}` : '<span style="color:var(--text-faint);">—</span>';
     const aviso = contratoAvisoVigencia(c);
     const avisoCor = aviso ? (aviso.nivel === "critico" ? "var(--danger, #c0392b)" : aviso.nivel === "alerta" ? "var(--warning, #b58105)" : "var(--text-faint)") : null;
@@ -7280,7 +7286,7 @@ function renderContratos(){
               <td class="num-cell">${apMes ? fmtMoney(apMes.receita) : "—"}</td>
               <td class="num-cell">${plMes ? fmtMoney(plMes.custo) : "—"}</td>
               <td class="num-cell">${vig.cmv!==null ? fmtPct(vig.cmv) : "—"}</td>
-              <td class="num-cell">${estouroTxt}${estouroSub}</td>
+              <td class="num-cell">${estouroTxt}</td>
               <td style="font-size:12.5px; white-space:nowrap;">${vigTxt}${avisoHtml}</td>
               <td style="text-align:right; white-space:nowrap;"><button class="btn small ghost" data-open="${id}">abrir</button></td>
             </tr>`;
@@ -7327,8 +7333,16 @@ function renderContratos(){
     const rankFilial = melhorPiorDaLista(porUnidade.filial);
     function destaqueDe(rank, id){ return id === rank.melhorId ? "melhor" : id === rank.piorId ? "pior" : null; }
 
-    document.getElementById("k-tbody-matriz").innerHTML = porUnidade.matriz.map(([id,c]) => linhaCliente(id,c,destaqueDe(rankMatriz,id))).join("") || `<tr><td colspan="8" class="empty-state">Nenhum contrato encontrado.</td></tr>`;
-    document.getElementById("k-tbody-filial").innerHTML = porUnidade.filial.map(([id,c]) => linhaCliente(id,c,destaqueDe(rankFilial,id))).join("") || `<tr><td colspan="8" class="empty-state">Nenhum contrato encontrado.</td></tr>`;
+    // 11/12/2026, pedido do Marcelo: o rateio do estouro de orçamento usa SEMPRE a unidade inteira (todos
+    // os contratos de Matriz/Filial, independente do filtro de busca/status da tela) — senão filtrar a
+    // busca mudaria o "estouro total do mês" que está sendo distribuído, o que não faz sentido.
+    const todosDaUnidade = { matriz: [], filial: [] };
+    [...contratos.entries()].forEach(r => { const u = r[1].unidade; if(u === "matriz" || u === "filial") todosDaUnidade[u].push(r); });
+    const estourosMatriz = calcularEstourosOrcamento(todosDaUnidade.matriz, contratoPainelModo, contratoPainelMesSel, almocoIdx, cafeIdx);
+    const estourosFilial = calcularEstourosOrcamento(todosDaUnidade.filial, contratoPainelModo, contratoPainelMesSel, almocoIdx, cafeIdx);
+
+    document.getElementById("k-tbody-matriz").innerHTML = porUnidade.matriz.map(([id,c]) => linhaCliente(id,c,destaqueDe(rankMatriz,id),estourosMatriz.get(id))).join("") || `<tr><td colspan="8" class="empty-state">Nenhum contrato encontrado.</td></tr>`;
+    document.getElementById("k-tbody-filial").innerHTML = porUnidade.filial.map(([id,c]) => linhaCliente(id,c,destaqueDe(rankFilial,id),estourosFilial.get(id))).join("") || `<tr><td colspan="8" class="empty-state">Nenhum contrato encontrado.</td></tr>`;
     const tbodySem = document.getElementById("k-tbody-sem");
     if(tbodySem) tbodySem.innerHTML = porUnidade.sem.map(([id,c]) => linhaCliente(id,c)).join("") || `<tr><td colspan="8" class="empty-state">Nenhum contrato encontrado.</td></tr>`;
 
