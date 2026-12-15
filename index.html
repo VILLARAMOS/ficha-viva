@@ -10696,6 +10696,19 @@ function renderFaturamento(){
       </div>
     </div>
     <div class="panel">
+      <div class="panel-head"><h3>Resumo Matriz / Filial / Grupo</h3></div>
+      <div class="footnote" style="padding:0 20px 6px;">Realizado do mês — mesma apuração da tabela de clientes acima e de Eventos do mês, só agrupada por unidade (inclui ajuste de mínimo e substituições; não inclui custo transferido Matriz→Filial, que já fica dentro do custo de quem fatura).</div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr>
+            <th>Unidade</th>
+            <th style="text-align:right;">Receita</th><th style="text-align:right;">Custo</th><th>CMV</th><th style="text-align:right;">Margem</th>
+          </tr></thead>
+          <tbody id="ft-resumo-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="panel">
       <div class="panel-head"><h3>Refeição x Café/Extras</h3></div>
       <div class="table-wrap">
         <table>
@@ -10768,6 +10781,39 @@ function renderFaturamento(){
     <td class="num-cell">${fmtMoney(e.custo)}</td>
     <td>${e.cmv!=null?fmtPct(e.cmv):"—"}</td>
   </tr>`).join("") || `<tr><td colspan="5" class="empty-state">Nenhum evento faturado neste mês.</td></tr>`;
+
+  // ---- Resumo Matriz / Filial / Grupo (realizado do mês) — pedido de 15/12/2026 ----
+  // Mesma fonte que a tabela de clientes acima e Eventos do mês (apurarContrato/apurarEventosDoMes),
+  // só agrupada por ct.unidade / e.unidade. Contrato sem unidade definida (nem matriz nem filial) cai
+  // em "semUnidade" e soma só no Grupo, igual já faz a grade de quantidades mais abaixo nesta mesma tela.
+  const resumoUnidade = { matriz: {receita:0,custo:0}, filial: {receita:0,custo:0} };
+  const resumoSemUnidade = {receita:0,custo:0};
+  linhas.forEach(r => {
+    const u = unidadeContratoSimples(r.ct);
+    const alvo = u ? resumoUnidade[u] : resumoSemUnidade;
+    alvo.receita += r.ap.receita; alvo.custo += r.ap.custoTotal;
+  });
+  evRows.forEach(e => {
+    const u = e.unidade === "filial" ? "filial" : e.unidade === "matriz" ? "matriz" : null;
+    const alvo = u ? resumoUnidade[u] : resumoSemUnidade;
+    alvo.receita += e.receita; alvo.custo += e.custo;
+  });
+  const resumoGrupo = {
+    receita: resumoUnidade.matriz.receita + resumoUnidade.filial.receita + resumoSemUnidade.receita,
+    custo: resumoUnidade.matriz.custo + resumoUnidade.filial.custo + resumoSemUnidade.custo,
+  };
+  const linhaResumo = (rotulo, d, total) => `<tr${total?' class="row-total"':""}>
+    <td class="name-cell">${rotulo}</td>
+    <td class="num-cell">${fmtMoney(d.receita)}</td>
+    <td class="num-cell">${fmtMoney(d.custo)}</td>
+    <td>${d.receita>0?fmtPct(d.custo/d.receita):"—"}</td>
+    <td class="num-cell">${fmtMoney(d.receita-d.custo)}</td>
+  </tr>`;
+  document.getElementById("ft-resumo-tbody").innerHTML =
+    linhaResumo("Matriz", resumoUnidade.matriz) +
+    linhaResumo("Filial", resumoUnidade.filial) +
+    (resumoSemUnidade.receita || resumoSemUnidade.custo ? linhaResumo("Sem unidade definida", resumoSemUnidade) : "") +
+    linhaResumo("Grupo", resumoGrupo, true);
 
   document.getElementById("ft-cat-tbody").innerHTML = ["refeicao","cafeExtras"].map(k => {
     const c = catAcum[k];
