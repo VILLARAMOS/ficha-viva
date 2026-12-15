@@ -2826,7 +2826,7 @@ function semanaDaData(ymd){
 const UNIDADES_COMPRA = [{id:"matriz", nome:"Matriz"}, {id:"filial", nome:"Filial"}];
 // 10/11/2026, pedido do Marcelo: tipos fixos de embalagem pro item do pedido — lista fechada que ele deu;
 // "Outra" abre um campo de texto livre pra não forçar errado quando a embalagem real não é nenhuma dessas.
-const EMBALAGENS_PEDIDO = ["Pacote","Caixa","Fardo","Unidade","Galão","Balde","Saco","Outra"];
+const EMBALAGENS_PEDIDO = ["Pacote","Caixa","Fardo","Unidade","Galão","Balde","Saco","Sachê","Outra"];
 // 11/11/2026, pedido do Marcelo: travar a "Unidade de compra" do Insumo em 3 opções fixas (Quilo/Litro/Unidade),
 // em vez do campo de texto livre — valor canônico gravado em unidade_medida, usado no sistema inteiro
 // (custo por kg/L/un, Estoque, Requisição, Pedidos). unidadeCustoInsumo() continua bucketizando por cima disso.
@@ -4526,6 +4526,9 @@ function openInsumoCompraModal(id, opts){
           <div class="field"><label>Insumo base (o que a receita usa)</label><input type="text" id="fc-base" list="fc-base-list" autocomplete="off" value="${escapeHtml(baseAtual?baseAtual.nome:"")}" placeholder="Buscar insumo base…"><datalist id="fc-base-list">${insumosOrdenadosModal.map(([iid,ins]) => `<option value="${escapeHtml(ins.nome)}"></option>`).join("")}</datalist>
             <div class="footnote" style="margin-top:3px;">Obrigatório — não existe produto de compra sem insumo base. Se o insumo base ainda não existe, cadastre-o primeiro em Insumos.</div>
           </div>
+          <div class="field"><label>Descrição para conferência (opcional)</label><input type="text" id="fc-conf" value="${escapeHtml(existing&&existing.descricao_conferencia?existing.descricao_conferencia:"")}" placeholder="Ex.: 8 sachês de 3,3kg cada">
+            <div class="footnote" style="margin-top:3px;">15/12/2026, pedido do Marcelo: quando a embalagem comprada tem um nível de detalhe que o recebedor confere por contagem física (não por peso) — ex. caixa com 8 sachês, caixa com 5 pacotes — descreva aqui. Aparece no pedido impresso, junto do nome do produto, pra facilitar a conferência na entrega.</div>
+          </div>
           <div class="field"><label><input type="checkbox" id="fc-ativo" style="width:auto; display:inline-block; margin-right:6px;" ${!existing || existing.ativo!==false?"checked":""}> Ativo (aparece pra escolher num pedido novo)</label></div>
           ${existing ? `<div class="footnote" id="f-autor" style="margin-top:6px;">${ultimaAlteracaoTxt(existing)}</div>` : ""}
           <div class="footnote" id="err-msg" style="color:var(--critical); margin-top:10px;"></div>
@@ -4542,6 +4545,7 @@ function openInsumoCompraModal(id, opts){
     const nome = document.getElementById("fc-nome").value.trim();
     const baseNomeDigitado = document.getElementById("fc-base").value.trim();
     const ativo = document.getElementById("fc-ativo").checked;
+    const descricao_conferencia = document.getElementById("fc-conf").value.trim() || null;
     const errEl = document.getElementById("err-msg");
     if(!nome){ errEl.textContent = "Informe um nome."; return; }
     const base = insumoBasePorNome(baseNomeDigitado);
@@ -4566,7 +4570,7 @@ function openInsumoCompraModal(id, opts){
       }
       return;
     }
-    const data = { nome, insumo_base_id: base.id, ativo };
+    const data = { nome, insumo_base_id: base.id, ativo, descricao_conferencia };
     Object.assign(data, carimbo());
     errEl.textContent = "Salvando…";
     try{
@@ -13077,7 +13081,7 @@ function imprimirPedidoObjeto(p){
   if(!w){ showAlert("O navegador bloqueou a janela de impressão. Permita pop-ups para imprimir."); return; }
   const f = p.fornecedor_id ? fornecedores.get(p.fornecedor_id) : (fornecedorPorNome(p.fornecedor)||null);
   const itensHtml = (p.itens||[]).map(it => `<tr>
-      <td>${escapeHtml(it.nome)}</td>
+      <td>${escapeHtml(it.nome)}${it.descricao_conferencia ? `<br><small style="color:#555;">Conferir: ${escapeHtml(it.descricao_conferencia)}</small>` : ""}</td>
       <td class="num">${fmtNum(it.quantidade,3)}</td>
       <td>${escapeHtml(it.unidade||"")}</td>
       <td class="num">&nbsp;</td>
@@ -13366,7 +13370,7 @@ async function openPedidoModal(id, opts){
       <div class="pd-line" data-i="${i}" style="border:1px solid var(--border); border-radius:10px; padding:12px 12px 8px; margin-bottom:10px;">
         <div class="footnote" style="font-weight:600; margin-bottom:4px; opacity:.7;">O que comprou</div>
         <div class="field-row" style="margin-bottom:8px;">
-          <div class="field" style="grid-column:span 2;"><label>Produto</label><input type="text" class="pd-nome" list="pd-insumo-list" autocomplete="off" value="${escapeHtml(l.nome||"")}" placeholder="Buscar produto de compra…"><div class="footnote" style="margin-top:2px;">${l.insumo_id ? escapeHtml(blocoDoInsumo(l.insumo_id)) : (l.nome ? '<span style="color:var(--critical);">produto não encontrado — escolha da lista</span>' : "")}</div><div class="footnote pd-ultimo" style="margin-top:2px;"></div></div>
+          <div class="field" style="grid-column:span 2;"><label>Produto</label><input type="text" class="pd-nome" list="pd-insumo-list" autocomplete="off" value="${escapeHtml(l.nome||"")}" placeholder="Buscar produto de compra…"><div class="footnote" style="margin-top:2px;">${l.insumo_id ? escapeHtml(blocoDoInsumo(l.insumo_id)) : (l.nome ? '<span style="color:var(--critical);">produto não encontrado — escolha da lista</span>' : "")}</div><div class="footnote pd-ultimo" style="margin-top:2px;"></div>${(() => { const c = l.insumo_compra_id ? insumosCompra.get(l.insumo_compra_id) : null; return c && c.descricao_conferencia ? `<div class="footnote" style="margin-top:2px;">Conferência: ${escapeHtml(c.descricao_conferencia)}</div>` : ""; })()}</div>
           <div class="field"><label>Qtd. de embalagens</label><input type="number" step="0.001" min="0" class="pd-qtd" value="${l.quantidade!=null?l.quantidade:""}"></div>
           <div class="field"><label>Embalagem</label>
             <select class="pd-embtipo">
@@ -13630,6 +13634,10 @@ async function openPedidoModal(id, opts){
       cnpj_faturamento: document.getElementById("pd-cnpj-fat").value.trim() || null,
       itens: itensValidos.map(l => ({ insumo_id:l.insumo_id, insumo_compra_id:l.insumo_compra_id||null, nome:l.nome, unidade: rotuloEmbalagemItem(l, insumos.get(l.insumo_id)) || l.unidade, fator_embalagem:fatorEmbalagemItem(l), quantidade:l.quantidade, preco_unitario:l.preco_unitario||0,
         embalagem_tipo:l.embalagem_tipo||null, embalagem_outra: l.embalagem_tipo==="Outra" ? (l.embalagem_outra||null) : null, observacao: (l.observacao||"").trim() || null,
+        // 15/12/2026, pedido do Marcelo: snapshot da descrição de conferência do produto de compra no momento
+        // do pedido — mesmo padrão de nome/unidade acima, pra não depender de reler insumos_compra depois
+        // (produto pode ser editado/inativado sem afetar pedidos já lançados).
+        descricao_conferencia: (l.insumo_compra_id && insumosCompra.get(l.insumo_compra_id) && insumosCompra.get(l.insumo_compra_id).descricao_conferencia) || null,
         ...(existing ? (() => { const orig=(existing.itens||[]).find(o=> l.insumo_compra_id ? o.insumo_compra_id===l.insumo_compra_id : o.insumo_id===l.insumo_id); return orig && orig.quantidade_recebida!=null ? {quantidade_recebida:orig.quantidade_recebida} : {}; })() : {}) })),
       valor_total: valorTotalItensPedido(itensValidos),
       observacoes: document.getElementById("pd-obs").value.trim() || null,
