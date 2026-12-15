@@ -21335,35 +21335,46 @@ function pcpRbProteinasHtml(res){
     </div>
   </div>`;
 }
-function pcpSubstGradeBlocoHtml(res, itens){
-  // 17/11/2026 (pedido do Marcelo): colunas respeitam o chip Almoço/Jantar/Ceia do topo (pcpServicosSel,
-  // mesmo estado global de Produção/Açougue/etc.) — "Total" da linha/coluna/geral já é só a soma de `servs`,
-  // então filtra sozinho junto com as colunas, sem precisar de conta separada.
-  const servs = PCP_TURNOS.filter(t => t.id !== "todos" && pcpServicosSel.has(t.id));
-  const clis = res.clientes.filter(c => servs.some(s => (c.porServico && c.porServico[s.id]) > 0));
-  if(!clis.length) return `<div class="empty-state">Nenhum cliente atendido neste dia em ${escapeHtml(nomeUnidadeCompra(res.unidade))}.</div>`;
-  const valor = (cliId, servId, fichaId) => { const s = pcpListaSubstituicoes(res.dia, cliId).find(x => x.servico === servId && x.fichaId === fichaId); return s ? s.pessoas : ""; };
-  const cab1 = `<tr><th rowspan="2" style="min-width:180px;">Cliente</th>${servs.map(s => `<th colspan="${itens.length}" style="text-align:center;">${escapeHtml(s.nome)}</th>`).join("")}<th rowspan="2" style="text-align:right;">Total</th></tr>`;
-  const cab2 = `<tr>${servs.map(() => itens.map(it => `<th style="text-align:center; font-size:10.5px;" title="${escapeHtml(it.nome)}">${escapeHtml(it.nome.split(/[ /]/)[0])}</th>`).join("")).join("")}</tr>`;
+// 15/12/2026 (pedido do Marcelo: "quero que quando todas estiverem selecionadas a tabela para registrar
+// as substituições venha separada de almoço, jantar e ceia... essas informações vão para turnos de
+// produção diferentes") — 1 tabela por serviço, SEMPRE (nunca mais agrupa Almoço+Jantar+Ceia numa tabela
+// só com colunas agrupadas): linhas = só os clientes atendidos NAQUELE serviço (`c.porServico[turno] > 0`,
+// mesmo critério de antes, só que agora aplicado tabela a tabela em vez de servir pra um filtro de linha
+// compartilhado por todos os serviços marcados). Isso também deixa explícito, serviço a serviço, quando
+// não há ninguém atendido (antes a mensagem "Nenhum cliente atendido" era só 1 por unidade, sem dizer em
+// qual serviço — dava a impressão de "não aparece nada" ao marcar só Jantar/Ceia num dia em que esse
+// serviço realmente não tem ninguém, em vez de avisar claramente qual serviço estava vazio).
+function pcpSubstGradeTurnoHtml(res, itens, turno){
+  const sv = PCP_TURNOS.find(t => t.id === turno);
+  const clis = res.clientes.filter(c => (c.porServico && c.porServico[turno]) > 0);
+  if(!clis.length) return `<div class="empty-state">Nenhum cliente atendido em ${escapeHtml(sv.nome)} neste dia em ${escapeHtml(nomeUnidadeCompra(res.unidade))}.</div>`;
+  const valor = (cliId, fichaId) => { const s = pcpListaSubstituicoes(res.dia, cliId).find(x => x.servico === turno && x.fichaId === fichaId); return s ? s.pessoas : ""; };
+  const cab = `<tr><th style="min-width:180px;">Cliente</th>${itens.map(it => `<th style="text-align:center; font-size:10.5px;" title="${escapeHtml(it.nome)}">${escapeHtml(it.nome.split(/[ /]/)[0])}</th>`).join("")}<th style="text-align:right;">Total</th></tr>`;
   const linhas = clis.map(c => {
-    const totalCli = servs.reduce((s, sv) => s + itens.reduce((s2, it) => s2 + (Number(valor(c.id, sv.id, it.fichaId)) || 0), 0), 0);
-    const celulas = servs.map(sv => itens.map(it => {
-      if(!(c.porServico[sv.id] > 0)) return `<td class="num-cell footnote">—</td>`;
-      const v = valor(c.id, sv.id, it.fichaId);
-      // data-dia (10/11/2026, multi-dia): antes a célula não precisava saber o próprio dia porque a tela só
-      // mostrava 1 dia por vez e pcpSubstituicoesBind lia `dia` do closure; com vários blocos de dias
-      // diferentes na mesma tela, cada input precisa carregar o SEU dia pra salvar/ler certo.
-      return `<td class="num-cell"><input type="number" min="0" step="1" class="subst-grid-cel" data-dia="${res.dia}" data-cli="${c.id}" data-serv="${sv.id}" data-ficha="${it.fichaId}" data-max="${c.porServico[sv.id]}" data-orig="${v}" value="${v}" style="width:62px; text-align:right; padding:4px 6px;"></td>`;
-    }).join("")).join("");
-    return `<tr data-subst-linha-cli="${c.id}"><td class="name-cell">${escapeHtml(c.nome)}<div class="footnote" style="margin:1px 0 0;">${servs.filter(sv => c.porServico[sv.id] > 0).map(sv => `${sv.nome.slice(0,3)} ${fmtNum(c.porServico[sv.id],0)}`).join(" · ")}</div></td>
+    const totalCli = itens.reduce((s, it) => s + (Number(valor(c.id, it.fichaId)) || 0), 0);
+    const celulas = itens.map(it => {
+      const v = valor(c.id, it.fichaId);
+      // data-dia (10/11/2026, multi-dia): ver nota original — cada input carrega o próprio dia pra
+      // salvar/ler certo com vários blocos de dias diferentes na mesma tela.
+      return `<td class="num-cell"><input type="number" min="0" step="1" class="subst-grid-cel" data-dia="${res.dia}" data-cli="${c.id}" data-serv="${turno}" data-ficha="${it.fichaId}" data-max="${c.porServico[turno]}" data-orig="${v}" value="${v}" style="width:62px; text-align:right; padding:4px 6px;"></td>`;
+    }).join("");
+    return `<tr data-subst-linha-cli="${c.id}"><td class="name-cell">${escapeHtml(c.nome)}<div class="footnote" style="margin:1px 0 0;">${fmtNum(c.porServico[turno],0)} pessoas</div></td>
       ${celulas}
       <td class="num-cell destaque" data-subst-total-cli="${c.id}">${totalCli ? fmtNum(totalCli,0) : "—"}</td></tr>`;
   }).join("");
-  const totalColuna = (servId, fichaId) => clis.reduce((s, c) => s + (Number(valor(c.id, servId, fichaId)) || 0), 0);
-  const totalGeral = servs.reduce((s, sv) => s + itens.reduce((s2, it) => s2 + totalColuna(sv.id, it.fichaId), 0), 0);
-  const rodape = `<tr style="font-weight:600; background:var(--surface-alt);"><td>Total</td>${servs.map(sv => itens.map(it => { const t = totalColuna(sv.id, it.fichaId); return `<td class="num-cell" data-subst-total-col="${sv.id}|${it.fichaId}">${t ? fmtNum(t,0) : "—"}</td>`; }).join("")).join("")}<td class="num-cell" data-subst-total-geral="1">${totalGeral ? fmtNum(totalGeral,0) : "—"}</td></tr>`;
-  return `<div class="panel-head" style="border:none; padding-left:0;"><h3 style="font-size:14px;">${escapeHtml(nomeUnidadeCompra(res.unidade))}</h3><span class="hint">${clis.length} cliente(s) atendido(s)</span></div>
-    <div class="table-wrap" data-subst-tabela="${res.unidade}"><table><thead>${cab1}${cab2}</thead><tbody>${linhas}</tbody><tfoot>${rodape}</tfoot></table></div>`;
+  const totalColuna = (fichaId) => clis.reduce((s, c) => s + (Number(valor(c.id, fichaId)) || 0), 0);
+  const totalGeral = itens.reduce((s, it) => s + totalColuna(it.fichaId), 0);
+  const rodape = `<tr style="font-weight:600; background:var(--surface-alt);"><td>Total</td>${itens.map(it => { const t = totalColuna(it.fichaId); return `<td class="num-cell" data-subst-total-col="${turno}|${it.fichaId}">${t ? fmtNum(t,0) : "—"}</td>`; }).join("")}<td class="num-cell" data-subst-total-geral="1">${totalGeral ? fmtNum(totalGeral,0) : "—"}</td></tr>`;
+  return `<div class="panel-head" style="border:none; padding-left:0; margin-top:6px;"><h4 style="font-size:13px; margin:0;">${escapeHtml(sv.nome)}</h4><span class="hint">${clis.length} cliente(s) atendido(s)</span></div>
+    <div class="table-wrap" data-subst-tabela="${res.unidade}|${turno}"><table><thead>${cab}</thead><tbody>${linhas}</tbody><tfoot>${rodape}</tfoot></table></div>`;
+}
+function pcpSubstGradeBlocoHtml(res, itens){
+  // 17/11/2026 (pedido do Marcelo): colunas respeitam o chip Almoço/Jantar/Ceia do topo (pcpServicosSel,
+  // mesmo estado global de Produção/Açougue/etc.).
+  const servs = PCP_TURNOS.filter(t => t.id !== "todos" && pcpServicosSel.has(t.id));
+  const cabecalho = `<div class="panel-head" style="border:none; padding-left:0;"><h3 style="font-size:14px;">${escapeHtml(nomeUnidadeCompra(res.unidade))}</h3></div>`;
+  if(!servs.length) return cabecalho + `<div class="empty-state">Marque ao menos um serviço (Almoço/Jantar/Ceia) no topo.</div>`;
+  return cabecalho + servs.map(s => pcpSubstGradeTurnoHtml(res, itens, s.id)).join(`<div style="height:10px;"></div>`);
 }
 // 10/11/2026 (pedido do Marcelo, "Visual + multi-dia"): `resPorDia` passou a ser um array de
 // {dia, listaRes} (1 entrada por dia marcado em pcpSubstDiasSel, cada `listaRes` com 1 ou 2 `res` —
