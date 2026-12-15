@@ -16895,6 +16895,13 @@ let pcpReqClientesSel = null;
 // tocou no painel.
 let pcpQuantDiasSel = new Set();
 let pcpQuantClientesSel = null;
+// filtro de turnos (Almoço/Jantar/Ceia) da Quantidade de atendimento (15/12/2026, pedido do Marcelo depois do
+// incidente de hoje: ~10 clientes tiveram jantar/ceia zerados de uma vez porque a tela sempre mostrava os 3
+// turnos juntos, sem jeito de isolar visualmente "só jantar" antes de digitar/salvar). Mesmo padrão de
+// pcpServicosSel (nunca fica vazio — desmarcar o último recoloca, ver bind). SÓ filtra quais LINHAS aparecem
+// na tabela (igual "Dias da semana" filtra colunas) — não muda o que pcpQuantItensContrato/pcpQuantAtual
+// calculam, só o que fica visível/editável na tela.
+let pcpQuantTurnosSel = new Set(["almoco", "jantar", "ceia"]);
 // clientes selecionados em Substituições (11/12/2026, pedido do Marcelo: "selecionar as empresas para gerar
 // a lista de substituição, só clientes selecionados aparecem na lista") — mesmo padrão de pcpReqClientesSel
 // (Set de contratoId, ou null = "Grupo inteiro"). Decisão confirmada com o Marcelo (avisado do risco): ao
@@ -22137,6 +22144,44 @@ async function pcpQuantSalvarSemana(){
     pcpQuantSalvando = false; renderPCP();
   }
 }
+// "Salvar ajuste do dia" (15/12/2026, pedido do Marcelo depois do incidente de hoje — ver comentário no botão
+// em pcpQuantHtml). Só grava o rascunho do dia que estiver sozinho marcado no painel "Dias da semana"; com
+// 0, 2+ ou todos os dias marcados, alerta e NÃO grava nada, pra forçar escolher 1 dia antes — exatamente o
+// cenário que faltava pra evitar gravar jantar/ceia de vários clientes/dias de uma vez só sem querer.
+async function pcpQuantSalvarDia(){
+  if(!pcpQuantDraft.size || pcpQuantSalvando) return;
+  if(pcpQuantDiasSel.size !== 1){
+    showAlert(`Selecione exatamente 1 dia no painel "Dias da semana" para usar "Salvar ajuste do dia" (hoje ${pcpQuantDiasSel.size === 0 ? "nenhum dia está" : "estão " + pcpQuantDiasSel.size + " dias"} marcado${pcpQuantDiasSel.size===1?"":"s"}). Pra ajustar vários dias de uma vez, use "Salvar ajuste da semana".`);
+    return;
+  }
+  const dia = [...pcpQuantDiasSel][0];
+  const chaves = [...pcpQuantDraft.entries()].filter(([k]) => k.split("|")[2] === dia);
+  if(!chaves.length){ showAlert(`Não há nenhum ajuste pendente para ${DIA_LABEL[dia]}.`); return; }
+  if(!confirm(`Isso vai gravar o ajuste de quantidade de atendimento só para ${DIA_LABEL[dia]} (${rotuloSemana(pcpSemanaSel)}) — não altera a quantidade contratada nem os outros dias. Confirma?`)) return;
+  pcpQuantSalvando = true; renderPCP();
+  try{
+    const ajustes = [];
+    for(const [k, valStr] of chaves){
+      const [contratoId, turno] = k.split("|");
+      const itens = pcpQuantItensContrato(contratoId, turno);
+      if(!itens.length) continue;
+      if(valStr === ""){
+        itens.forEach(it => ajustes.push({ contratoId, produtoId: it.produto_id, dia, semana: pcpSemanaSel, valor: null }));
+      } else {
+        const atuais = itens.map(it => quantidadePrevista(contratoId, it.produto_id, dia, pcpSemanaSel) || 0);
+        const novoTotal = Math.max(0, Math.round(Number(valStr)) || 0);
+        pcpQuantDistribuir(itens, atuais, novoTotal).forEach(({produtoId, valor}) => ajustes.push({ contratoId, produtoId, dia, semana: pcpSemanaSel, valor }));
+      }
+    }
+    await pcpQuantGravarPrevisao(ajustes);
+    await loadPrevisaoCompra();
+    chaves.forEach(([k]) => pcpQuantDraft.delete(k));
+  } catch(e) {
+    showAlert("Erro ao salvar ajuste do dia: " + (e?.message || e));
+  } finally {
+    pcpQuantSalvando = false; renderPCP();
+  }
+}
 async function pcpQuantAtualizarContrato(){
   if(!pcpQuantDraft.size || pcpQuantSalvando) return;
   const chavesComValor = [...pcpQuantDraft.entries()].filter(([,v]) => v !== "");
@@ -22203,6 +22248,22 @@ function pcpQuantFiltrosHtml(diasSelState, contratosMatriz, contratosFilial, ids
       </div>
     </div>
   </div>`;
+  // Turnos (15/12/2026, pedido do Marcelo) — mesmo espírito do painel "Dias da semana": filtra só quais
+  // LINHAS (cliente×turno) aparecem na tabela abaixo, pra poder isolar "só Jantar" (ou só Ceia) antes de
+  // digitar valor, em vez de escanear a lista inteira com os 3 turnos misturados.
+  const turnosPanel = `
+  <div class="panel" style="margin-bottom:14px;">
+    <div class="panel-head">
+      <h3>Turnos</h3>
+      <span class="hint">${pcpQuantTurnosSel.size} de ${PCP_TURNOS.length - 1}</span>
+    </div>
+    <div class="panel-body">
+      <div class="footnote" style="margin:0 0 10px;">Marque os turnos que entram na tabela abaixo — desmarcar some com as linhas daquele turno, não com o valor já salvo.</div>
+      <div class="kk-dias-chips" style="flex-wrap:wrap;">
+        ${PCP_TURNOS.slice(1).map(t => `<button type="button" class="chip-dia pcp-quantturno-chip ${pcpQuantTurnosSel.has(t.id)?"on":""}" data-turno="${t.id}">${t.nome}</button>`).join("")}
+      </div>
+    </div>
+  </div>`;
   const grupoClientesHtml = (titulo, lista, unidadeKey) => {
     const ativa = !unidadeFiltro || unidadeFiltro === unidadeKey;
     return `<div class="grid2-box ${ativa?"":"grid2-box-dim"}">
@@ -22235,7 +22296,7 @@ function pcpQuantFiltrosHtml(diasSelState, contratosMatriz, contratosFilial, ids
       </div>
     </div>
   </div>`;
-  return diasPanel + clientesPanel;
+  return diasPanel + turnosPanel + clientesPanel;
 }
 // 08/12/2026 (pedido do Marcelo): tabela de totais por dia/turno abaixo da grade de clientes da Quantidade
 // de atendimento — soma, pra cada dia marcado, a quantidade de todas as linhas (clientes×turno já filtrados
@@ -22282,8 +22343,10 @@ function pcpQuantHtml(unidadeFiltro, semana, diasSel, clienteFiltro){
   // 1 linha por cliente×turno (ver comentário no topo do bloco) — cliente sem nenhum item de produção
   // (ex. só café) some da tabela, igual já acontecia antes (pcpQuantItensContrato vazio não tinha o que
   // ajustar); cliente com só almoço ganha 1 linha, cliente com jantar/ceia também ganha a(s) sua(s).
+  // 15/12/2026: painel "Turnos" acima decide quais dessas linhas aparecem (ver pcpQuantFiltrosHtml) — só
+  // filtra exibição, pcpQuantTurnosDoContrato continua considerando todos os turnos do contrato.
   const linhas = [];
-  clientes.forEach(([id, ct]) => pcpQuantTurnosDoContrato(id).forEach(turno => linhas.push({ id, ct, turno })));
+  clientes.forEach(([id, ct]) => pcpQuantTurnosDoContrato(id).filter(t => pcpQuantTurnosSel.has(t.id)).forEach(turno => linhas.push({ id, ct, turno })));
   const podeAjustarSemana = temAcesso('compras', 'completo');
   const podeAtualizarContrato = temAcesso('contratos', 'completo');
   const avisoPermissao = (!podeAjustarSemana && !podeAtualizarContrato)
@@ -22312,11 +22375,27 @@ function pcpQuantHtml(unidadeFiltro, semana, diasSel, clienteFiltro){
       </table>
     </div>
     ${pcpQuantTotaisHtml(diasAtivos, linhas, semana)}
+    ${(() => {
+      // 15/12/2026, pedido do Marcelo (depois do incidente de hoje — ~10 clientes com jantar/ceia zerados de
+      // uma vez): "Salvar ajuste" virou 3 botões separados, pra nunca mais um clique só gravar rascunho de
+      // vários dias ao mesmo tempo sem a pessoa perceber.
+      // - "Salvar ajuste do dia" (pcpQuantSalvarDia): só grava o dia único marcado no painel "Dias da semana"
+      //   — se tiver mais de 1 dia marcado (inclusive "todos"), a função alerta e pede pra marcar só 1 antes
+      //   de salvar, em vez de gravar os outros dias de carona.
+      // - "Salvar ajuste da semana" (pcpQuantSalvarSemana, mesmo nome/mecanismo de antes): grava TODO o
+      //   rascunho pendente, não importa quantos dias estejam marcados — ação deliberada pra quem realmente
+      //   quer ajustar a semana inteira de uma vez.
+      // - "Atualizar contrato": sem mudança.
+      const diaUnico = diasAtivos.length === 1 ? diasAtivos[0] : null;
+      const pendentesDia = diaUnico ? [...pcpQuantDraft.keys()].filter(k => k.split("|")[2] === diaUnico).length : 0;
+      return `
     <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:14px;">
-      <button class="btn small primary" id="pcp-quant-salvar-semana" ${(!podeAjustarSemana || !pcpQuantDraft.size || pcpQuantSalvando) ? "disabled" : ""}>Salvar ajuste (${pcpQuantDraft.size} pendente${pcpQuantDraft.size===1?"":"s"})</button>
+      <button class="btn small primary" id="pcp-quant-salvar-dia" ${(!podeAjustarSemana || !pcpQuantDraft.size || pcpQuantSalvando) ? "disabled" : ""}>Salvar ajuste do dia${diaUnico ? ` (${pendentesDia} pendente${pendentesDia===1?"":"s"})` : ""}</button>
+      <button class="btn small ${diaUnico ? "ghost" : "primary"}" id="pcp-quant-salvar-semana" ${(!podeAjustarSemana || !pcpQuantDraft.size || pcpQuantSalvando) ? "disabled" : ""}>Salvar ajuste da semana (${pcpQuantDraft.size} pendente${pcpQuantDraft.size===1?"":"s"})</button>
       ${podeAtualizarContrato ? `<button class="btn small ghost" id="pcp-quant-atualizar-contrato" ${(!pcpQuantDraft.size || pcpQuantSalvando) ? "disabled" : ""}>Atualizar contrato</button>` : ""}
       ${pcpQuantDraft.size ? `<button class="btn small ghost" id="pcp-quant-descartar">Descartar alterações</button>` : ""}
     </div>`;
+    })()}`;
 }
 
 async function renderPCP(){
@@ -23063,6 +23142,13 @@ async function renderPCP(){
       if(pcpQuantDiasSel.has(d)) pcpQuantDiasSel.delete(d); else pcpQuantDiasSel.add(d);
       renderPCP();
     }));
+    // Turnos (15/12/2026) — mesmo padrão de pcpServicosSel: nunca deixa esvaziar (desmarcar o último turno
+    // não faz nada, igual o chip de serviço em Produção/Substituições etc.).
+    content.querySelectorAll(".pcp-quantturno-chip").forEach(b => b.addEventListener("click", () => {
+      const t = b.dataset.turno;
+      if(pcpQuantTurnosSel.has(t)){ if(pcpQuantTurnosSel.size > 1) pcpQuantTurnosSel.delete(t); } else pcpQuantTurnosSel.add(t);
+      renderPCP();
+    }));
     content.querySelectorAll("[data-quant-atalho]").forEach(b => b.addEventListener("click", () => {
       const k = b.dataset.quantAtalho;
       pcpUnidadeSel = k === "todos" ? "todos" : k;
@@ -23089,6 +23175,8 @@ async function renderPCP(){
       else pcpQuantDraft.set(k, inp.value);
       renderPCP();
     }));
+    const btnSalvarDia = document.getElementById("pcp-quant-salvar-dia");
+    if(btnSalvarDia) btnSalvarDia.addEventListener("click", pcpQuantSalvarDia);
     const btnSalvarSemana = document.getElementById("pcp-quant-salvar-semana");
     if(btnSalvarSemana) btnSalvarSemana.addEventListener("click", pcpQuantSalvarSemana);
     const btnAtualizarContrato = document.getElementById("pcp-quant-atualizar-contrato");
