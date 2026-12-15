@@ -10713,6 +10713,8 @@ function renderFaturamento(){
     <div class="menu-controls">
       <select id="ft-mes">${meses.map(m => `<option value="${m.id}" ${m.id===faturamentoMesSel?"selected":""}>${escapeHtml(m.nome)}</option>`).join("")}</select>
     </div>
+    <div class="footnote" style="margin:0 0 6px;">Resumo Matriz / Filial / Grupo — realizado do mês, mesma apuração da tabela de clientes e de Eventos do mês logo abaixo, só agrupada por unidade (inclui ajuste de mínimo e substituições; não inclui custo transferido Matriz→Filial, que já fica dentro do custo de quem fatura).</div>
+    <div class="vn-wrap" id="ft-resumo-wrap" style="margin-bottom:18px;"></div>
     <div class="panel">
       <div class="table-wrap">
         <table>
@@ -10735,8 +10737,6 @@ function renderFaturamento(){
         </table>
       </div>
     </div>
-    <div class="footnote" style="margin:0 0 6px;">Resumo Matriz / Filial / Grupo — realizado do mês, mesma apuração da tabela de clientes acima e de Eventos do mês, só agrupada por unidade (inclui ajuste de mínimo e substituições; não inclui custo transferido Matriz→Filial, que já fica dentro do custo de quem fatura).</div>
-    <div class="vn-wrap" id="ft-resumo-wrap" style="margin-bottom:18px;"></div>
     <div class="panel">
       <div class="panel-head"><h3>Refeição x Café/Extras</h3></div>
       <div class="table-wrap">
