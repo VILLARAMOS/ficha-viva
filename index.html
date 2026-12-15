@@ -14127,10 +14127,13 @@ function utilizadoPorBlocoSemana(mesId, escopo){
   });
   return {mes, porSemanaBloco};
 }
-function saldoChip(saldo, orcado){
-  const cls = saldo < 0 ? "critical" : (orcado > 0 && saldo/orcado < 0.15) ? "warn" : "ok";
-  return `<span class="chip ${cls}"><span class="dot"></span>${fmtMoney(saldo)}</span>`;
+function saldoCls(saldo, orcado){
+  return saldo < 0 ? "critical" : (orcado > 0 && saldo/orcado < 0.15) ? "warn" : "ok";
 }
+function saldoChip(saldo, orcado){
+  return `<span class="chip ${saldoCls(saldo, orcado)}"><span class="dot"></span>${fmtMoney(saldo)}</span>`;
+}
+const ORCAMENTO_ESCOPO_ROTULO = { todos: "Grupo inteiro", matriz: "Matriz", filial: "Filial" };
 
 function renderOrcamento(){
   document.getElementById("page-title").textContent = "Orçamento";
@@ -14179,13 +14182,18 @@ function renderOrcamento(){
         <button type="button" data-esc="filial" class="${orcamentoEscopoSel==="filial"?"active":""}">Filial</button>
       </div>
     </div>
-    <div class="two-col-num" style="margin-bottom:16px;">
-      <div class="stat-block"><div class="label">Orçado — ${escapeHtml(mes.nome)}</div><div class="val">${fmtMoney(totOrcMes)}</div></div>
-      <div class="stat-block"><div class="label">Comprado (pedidos)</div><div class="val">${fmtMoney(totCompMes)}</div></div>
-      <div class="stat-block"><div class="label">Utilizado (baixa real)</div><div class="val">${fmtMoney(totUtilMes)}</div></div>
-      <div class="stat-block"><div class="label">Saldo do mês</div><div>${saldoChip(totOrcMes-totCompMes, totOrcMes)}</div></div>
-      <div class="stat-block"><div class="label">Orçado já comprado</div><div class="val">${usoMes!==null?fmtPct(usoMes):"—"}</div></div>
-      <div class="stat-block"><div class="label">Orçado já utilizado</div><div class="val">${usoRealMes!==null?fmtPct(usoRealMes):"—"}</div></div>
+    <div class="vn-unidade" style="margin-bottom:16px;">
+      <div class="vn-unidade-head"><h3>Orçado × Comprado × Saldo</h3><span class="vn-unidade-chip">${escapeHtml(ORCAMENTO_ESCOPO_ROTULO[orcamentoEscopoSel] || "Grupo inteiro")}</span></div>
+      <div class="vn-grid">
+        <div class="vn-card"><div class="vn-label">Orçado — ${escapeHtml(mes.nome)}</div><div class="vn-value">${fmtMoney(totOrcMes)}</div></div>
+        <div class="vn-card"><div class="vn-label">Comprado (pedidos)</div><div class="vn-value">${fmtMoney(totCompMes)}</div><div class="vn-sub">${usoMes!==null?fmtPct(usoMes):"—"} do orçado já pedido ao fornecedor</div></div>
+        <div class="vn-card"><div class="vn-label">Utilizado (baixa real)</div><div class="vn-value">${fmtMoney(totUtilMes)}</div><div class="vn-sub">${usoRealMes!==null?fmtPct(usoRealMes):"—"} do orçado já baixado no estoque</div></div>
+        <div class="vn-card vn-card-fat ${saldoCls(totOrcMes-totCompMes, totOrcMes)}" style="grid-column:1 / -1;">
+          <div class="vn-label">Saldo do mês</div>
+          <div class="vn-value">${fmtMoney(totOrcMes-totCompMes)}</div>
+          <div class="vn-sub">Orçado <b>${fmtMoney(totOrcMes)}</b> − Comprado <b>${fmtMoney(totCompMes)}</b></div>
+        </div>
+      </div>
     </div>
     <div class="panel">
       <div class="panel-head">
