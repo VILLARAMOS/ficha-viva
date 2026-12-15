@@ -10735,19 +10735,8 @@ function renderFaturamento(){
         </table>
       </div>
     </div>
-    <div class="panel">
-      <div class="panel-head"><h3>Resumo Matriz / Filial / Grupo</h3></div>
-      <div class="footnote" style="padding:0 20px 6px;">Realizado do mês — mesma apuração da tabela de clientes acima e de Eventos do mês, só agrupada por unidade (inclui ajuste de mínimo e substituições; não inclui custo transferido Matriz→Filial, que já fica dentro do custo de quem fatura).</div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr>
-            <th>Unidade</th>
-            <th style="text-align:right;">Receita</th><th style="text-align:right;">Custo</th><th>CMV</th><th style="text-align:right;">Margem</th>
-          </tr></thead>
-          <tbody id="ft-resumo-tbody"></tbody>
-        </table>
-      </div>
-    </div>
+    <div class="footnote" style="margin:0 0 6px;">Resumo Matriz / Filial / Grupo — realizado do mês, mesma apuração da tabela de clientes acima e de Eventos do mês, só agrupada por unidade (inclui ajuste de mínimo e substituições; não inclui custo transferido Matriz→Filial, que já fica dentro do custo de quem fatura).</div>
+    <div class="vn-wrap" id="ft-resumo-wrap" style="margin-bottom:18px;"></div>
     <div class="panel">
       <div class="panel-head"><h3>Refeição x Café/Extras</h3></div>
       <div class="table-wrap">
@@ -10847,18 +10836,23 @@ function renderFaturamento(){
     receita: resumoUnidade.matriz.receita + resumoUnidade.filial.receita + resumoSemUnidade.receita,
     custo: resumoUnidade.matriz.custo + resumoUnidade.filial.custo + resumoSemUnidade.custo,
   };
-  const linhaResumo = (rotulo, d, total) => `<tr${total?' class="row-total"':""}>
-    <td class="name-cell">${rotulo}</td>
-    <td class="num-cell">${fmtMoney(d.receita)}</td>
-    <td class="num-cell">${fmtMoney(d.custo)}</td>
-    <td>${d.receita>0?fmtPct(d.custo/d.receita):"—"}</td>
-    <td class="num-cell">${fmtMoney(d.receita-d.custo)}</td>
-  </tr>`;
-  document.getElementById("ft-resumo-tbody").innerHTML =
-    linhaResumo("Matriz", resumoUnidade.matriz) +
-    linhaResumo("Filial", resumoUnidade.filial) +
-    (resumoSemUnidade.receita || resumoSemUnidade.custo ? linhaResumo("Sem unidade definida", resumoSemUnidade) : "") +
-    linhaResumo("Grupo", resumoGrupo, true);
+  // 15/12/2026: formato "painel" (vn-unidade/vn-grid/vn-card), mesmo padrão visual já usado no
+  // Painel/Contratos/Vendas — não tabela. Marcelo achou/mostrou a tabela e pediu pra ficar igual aos
+  // outros painéis Matriz/Filial/Grupo do sistema.
+  const blocoResumoHtml = (rotulo, chip, d) => `<div class="vn-unidade">
+    <div class="vn-unidade-head"><h3>${escapeHtml(rotulo)}</h3><span class="vn-unidade-chip">${chip}</span></div>
+    <div class="vn-grid" style="grid-template-columns:repeat(4, 1fr);">
+      <div class="vn-card"><div class="vn-label">Receita</div><div class="vn-value">${fmtMoney(d.receita)}</div></div>
+      <div class="vn-card"><div class="vn-label">Custo</div><div class="vn-value">${fmtMoney(d.custo)}</div></div>
+      <div class="vn-card"><div class="vn-label">CMV</div><div class="vn-value">${d.receita>0?fmtPct(d.custo/d.receita):"—"}</div></div>
+      <div class="vn-card"><div class="vn-label">Margem</div><div class="vn-value">${fmtMoney(d.receita-d.custo)}</div></div>
+    </div>
+  </div>`;
+  document.getElementById("ft-resumo-wrap").innerHTML =
+    blocoResumoHtml("Matriz", "Contratos + eventos da Matriz", resumoUnidade.matriz) +
+    blocoResumoHtml("Filial", "Contratos + eventos da Filial", resumoUnidade.filial) +
+    (resumoSemUnidade.receita || resumoSemUnidade.custo ? blocoResumoHtml("Sem unidade definida", "Contratos sem Matriz/Filial", resumoSemUnidade) : "") +
+    blocoResumoHtml("Grupo", "Matriz + Filial", resumoGrupo);
 
   document.getElementById("ft-cat-tbody").innerHTML = ["refeicao","cafeExtras"].map(k => {
     const c = catAcum[k];
