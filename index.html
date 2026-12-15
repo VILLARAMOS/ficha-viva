@@ -10483,6 +10483,7 @@ function apurarEventosDoMes(mesId){
 }
 
 let faturamentoMesSel = null;
+let ftDetalheContratoId = null; // contrato com o modal de detalhe por semana aberto (Faturamento apurado)
 
 /* ===================================================================== FATURAMENTO APURADO —
    GRADE DIÁRIA DE QUANTIDADES E RECEITA (pedido de 09/10/2026)
@@ -10752,7 +10753,7 @@ function renderFaturamento(){
     if(r.ap.itensSemCusto) avisos.push(`${r.ap.itensSemCusto} sem custo`);
     if(r.ap.itensSemPreco) avisos.push(`${r.ap.itensSemPreco} sem preço`);
     if(r.ap.custoTransferido) avisos.push(`${fmtMoney(r.ap.custoTransferido)} produzido pela Matriz`);
-    return `<tr>
+    return `<tr data-ft-detalhe="${r.id}" style="cursor:pointer;" title="Ver detalhe por semana (quantidades, preços e totais)">
       <td class="name-cell">${escapeHtml(r.ct.nome_cliente)}${r.ct.ativo?"":' <span class="tag-sheet">inativo</span>'}</td>
       <td style="font-size:12.5px;">${rotuloModeloFaturamentoSimples(r.ct)}</td>
       <td class="num-cell">${fmtMoney(r.ap.receita)}</td>
@@ -10763,6 +10764,11 @@ function renderFaturamento(){
       <td style="font-size:11.5px; color:var(--warn);">${avisos.join(" · ")}</td>
     </tr>`;
   }).join("") || `<tr><td colspan="8" class="empty-state">Nenhum faturamento apurado ainda neste mês — lance quantidades em Vendas.</td></tr>`;
+
+  // clicar numa linha de cliente abre o detalhe por semana (grade igual Vendas > Lançamento, só leitura)
+  tbody.querySelectorAll("tr[data-ft-detalhe]").forEach(tr => tr.addEventListener("click", () => {
+    abrirDetalheFaturamentoCliente(tr.dataset.ftDetalhe, almocoIdx, cafeIdx);
+  }));
 
   document.getElementById("ft-tfoot").innerHTML = `<tr class="row-total">
     <td class="name-cell">Total (contratos)</td><td></td>
@@ -10870,6 +10876,107 @@ function renderFaturamento(){
     });
   }
 }
+
+/* ---- Faturamento apurado — detalhe por semana de um cliente (pedido de 15/12/2026) ----
+   Clicar numa linha da tabela de clientes abre, num modal, uma grade por semana igual à de
+   Vendas > Lançamento (item x dia, preço unit., ajuste mín., receita/custo/margem da semana) —
+   só que somente leitura e com os dados já lançados (não um rascunho editável). Mostra todas as
+   semanas do mês selecionado no topo da aba (faturamentoMesSel), mesmo recorte que apurarContrato
+   já usa, pra os totais baterem com a linha do cliente na tabela principal. */
+function abrirDetalheFaturamentoCliente(contratoId, almocoIdx, cafeIdx){
+  const ct = contratos.get(contratoId);
+  if(!ct) return;
+  ftDetalheContratoId = contratoId;
+  const root = document.getElementById("modal-root");
+  const mes = MESES_REFERENCIA.find(m => m.id === faturamentoMesSel);
+  const semanasMes = mes ? mes.semanas : [];
+  root.innerHTML = `
+    <div class="modal-overlay" id="ftd-ov">
+      <div class="modal modal-wide">
+        <div class="modal-head"><h2>Detalhe por semana — ${escapeHtml(ct.nome_cliente)}</h2><button class="close-x" id="ftd-close">&times;</button></div>
+        <div class="modal-body">
+          <div class="footnote" style="margin-bottom:12px;">${escapeHtml(mes ? mes.nome : "")} — só leitura, mesmos dados já lançados em Vendas. Dia riscado (—) ainda não aconteceu ou não teve lançamento.</div>
+          ${semanasMes.length ? semanasMes.map(s => gradeDetalheSemanaHtml(contratoId, ct, s, almocoIdx, cafeIdx)).join("") : `<div class="empty-state">Nenhuma semana cadastrada neste mês.</div>`}
+        </div>
+        <div class="modal-foot" style="justify-content:flex-end;"><button class="btn ghost" id="ftd-ok">Fechar</button></div>
+      </div>
+    </div>`;
+  const close = () => { root.innerHTML = ""; ftDetalheContratoId = null; };
+  document.getElementById("ftd-close").onclick = close;
+  document.getElementById("ftd-ok").onclick = close;
+  document.getElementById("ftd-ov").addEventListener("click", e => { if(e.target.id==="ftd-ov") close(); });
+}
+
+function gradeDetalheSemanaHtml(contratoId, ct, semana, almocoIdx, cafeIdx){
+  const itens = itensDoContratoVenda(contratoId);
+  const ajuste = ajustesMinimo.get(`${contratoId}|${semana}`);
+  const ajustePorProduto = {};
+  (ajuste?.itens || []).forEach(it => { if(it.produto_id) ajustePorProduto[it.produto_id] = it.quantidade; });
+  const elegivelAjuste = ct.modelo_faturamento !== "fixo" && ct.modelo_faturamento !== "franquia";
+
+  function qtdLancada(produtoId, dia){
+    if(!diaJaAconteceu(semana, dia)) return null;
+    const row = vendas.get(`${contratoId}|${semana}|${dia}`);
+    const it = (row?.itens || []).find(x => x.produto_id === produtoId);
+    return (it && it.quantidade) ? it.quantidade : null;
+  }
+
+  let totReceita = 0, totCusto = 0;
+  const linhas = itens.map(item => {
+    const congelado = item.produto_id ? precoFixadoSemana(contratoId, semana, item.produto_id) : null;
+    const preco = item.produto_id ? precoItemVendaApurado(item.produto_id, contratoId, congelado) : (item.preco_venda ?? null);
+    let receita = 0, custo = 0;
+    const celulas = DIAS_ORDEM.map(dia => {
+      const q = qtdLancada(item.produto_id, dia);
+      if(q){
+        if(preco != null) receita += q * preco;
+        const cu = item.produto_id ? custoUnidadeItemVenda(almocoIdx, cafeIdx, item.produto_id, ct, contratoId, semana, dia) : null;
+        if(cu != null) custo += q * cu;
+      }
+      return `<td class="num-cell">${q!=null?fmtNum(q,2):"—"}</td>`;
+    }).join("");
+    const ajusteVal = (item.produto_id && elegivelAjuste) ? (ajustePorProduto[item.produto_id] || 0) : 0;
+    if(ajusteVal && preco != null) receita += ajusteVal * preco;
+    totReceita += receita; totCusto += custo;
+    return `<tr>
+      <td class="cat-col" title="${escapeHtml(item.nome)}">${escapeHtml(item.nome)}</td>
+      <td class="num-cell">${preco!=null?fmtMoney(preco):"—"}${congelado!=null?' <span title="Preço congelado num fechamento anterior">🔒</span>':""}</td>
+      ${celulas}
+      <td class="num-cell">${ajusteVal?fmtNum(ajusteVal,2):"—"}</td>
+      <td class="num-cell">${fmtMoney(receita)}</td>
+      <td class="num-cell">${fmtMoney(custo)}</td>
+      <td class="num-cell">${fmtMoney(receita-custo)}</td>
+    </tr>`;
+  }).join("");
+
+  const totalCols = 6 + DIAS_ORDEM.length;
+  return `<div class="panel" style="margin-bottom:14px;">
+    <div class="panel-head"><h3>${escapeHtml(rotuloSemana(semana))} (${escapeHtml(intervaloSemana(semana))})</h3></div>
+    <div class="table-wrap">
+      <table class="cardapio-table tbl-vendas-grade">
+        <thead><tr>
+          <th class="cat-col">Item</th>
+          <th style="text-align:right;">Preço unit.</th>
+          ${DIAS_ORDEM.map(dia => `<th>${DIA_LABEL[dia].slice(0,3)}<br><span style="font-weight:400; font-size:10px; color:#666;">${fmtData(dataDoDia(semana,dia))}</span></th>`).join("")}
+          <th style="text-align:right;">Ajuste mín.</th>
+          <th style="text-align:right;">Receita sem.</th>
+          <th style="text-align:right;">Custo sem.</th>
+          <th style="text-align:right;">Margem sem.</th>
+        </tr></thead>
+        <tbody>${linhas || `<tr><td colspan="${totalCols}" class="empty-state">Nenhum item cadastrado para este contrato.</td></tr>`}</tbody>
+        <tfoot><tr class="row-total">
+          <td class="name-cell">Total da semana</td><td></td>
+          ${DIAS_ORDEM.map(()=>"<td></td>").join("")}
+          <td></td>
+          <td class="num-cell">${fmtMoney(totReceita)}</td>
+          <td class="num-cell">${fmtMoney(totCusto)}</td>
+          <td class="num-cell">${fmtMoney(totReceita-totCusto)}</td>
+        </tr></tfoot>
+      </table>
+    </div>
+  </div>`;
+}
+
 function rotuloModeloFaturamentoSimples(ct){
   if(!ct) return "";
   if(ct.modelo_faturamento === "fixo") return "fixo mensal";
