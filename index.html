@@ -2205,6 +2205,23 @@ function fornecedorSugeridoParaInsumoCompra(insumoCompraId){
   });
   return melhor;
 }
+// 15/12/2026, pedido do Marcelo: alguns produtos não têm peso de embalagem fixo — a caixa de batata
+// congelada McCain, por exemplo, já veio de 10kg, 12,5kg e 15kg em compras diferentes (foi inclusive um dos
+// casos revertidos na auditoria de 19/10/2026, por causa exatamente dessa ambiguidade). O campo "Peso/qtd.
+// na embalagem" já é livre por pedido (nunca travado num valor único do cadastro) e o pré-preenchimento vem
+// só da ÚLTIMA compra desse produto — mas se quem lança aceitar o valor sugerido sem olhar a caixa física,
+// o erro antigo volta. Esta função olha o HISTÓRICO desse produto de compra e, se ele já foi lançado com
+// mais de um peso de embalagem diferente, isso é sinal de que o peso varia por lote/fornecedor e merece
+// aviso ativo — não só o pré-preenchimento silencioso.
+function pesosEmbalagemHistoricosInsumoCompra(insumoCompraId){
+  const vistos = new Set();
+  pedidos.forEach(p => (p.itens||[]).forEach(it => {
+    if(it.insumo_compra_id !== insumoCompraId) return;
+    const f = fatorEmbalagemItem(it);
+    if(f > 0) vistos.add(Math.round(f*10000)/10000);
+  }));
+  return [...vistos].sort((a,b) => a-b);
+}
 // 18/11/2026, decisão do Marcelo: custo do insumo base (usado nas fichas técnicas/CMV) passa a ser a média
 // ponderada por quantidade das compras dos últimos 30 dias de TODOS os produtos de compra vinculados a ele
 // — não mais "só a última compra" (regra antiga, ainda usada se não há nenhuma compra nos últimos 30 dias:
@@ -13365,6 +13382,7 @@ async function openPedidoModal(id, opts){
     const ins = l.insumo_id ? insumos.get(l.insumo_id) : null;
     const baseLabel = ins ? unidadeCustoInsumo(ins) : "—";
     const custoBase = (l.insumo_id && l.preco_unitario != null) ? precoBaseItem(l) : null;
+    const pesosHist = l.insumo_compra_id ? pesosEmbalagemHistoricosInsumoCompra(l.insumo_compra_id) : [];
     const outraVisivel = l.embalagem_tipo === "Outra";
     return `
       <div class="pd-line" data-i="${i}" style="border:1px solid var(--border); border-radius:10px; padding:12px 12px 8px; margin-bottom:10px;">
@@ -13379,7 +13397,7 @@ async function openPedidoModal(id, opts){
             </select>
           </div>
           <div class="field pd-embtipo-outra-wrap" style="${outraVisivel?"":"display:none;"}"><label>Especifique a embalagem</label><input type="text" class="pd-embtipo-outra" value="${escapeHtml(l.embalagem_outra||"")}" placeholder="ex.: Rolo, Garrafa…"></div>
-          <div class="field"><label>Peso/qtd. na embalagem</label><div style="display:flex; gap:6px; align-items:center;"><input type="number" step="0.0001" min="0.0001" class="pd-fator" style="flex:1;" value="${l.fator_embalagem!=null?numStr(l.fator_embalagem):""}" title="Quanto vem dentro de 1 embalagem, na unidade de medida do insumo"><span class="footnote" style="white-space:nowrap;">${escapeHtml(baseLabel)}</span></div></div>
+          <div class="field"><label>Peso/qtd. na embalagem</label><div style="display:flex; gap:6px; align-items:center;"><input type="number" step="0.0001" min="0.0001" class="pd-fator" style="flex:1;" value="${l.fator_embalagem!=null?numStr(l.fator_embalagem):""}" title="Quanto vem dentro de 1 embalagem, na unidade de medida do insumo"><span class="footnote" style="white-space:nowrap;">${escapeHtml(baseLabel)}</span></div>${pesosHist.length > 1 ? `<div class="footnote" style="color:var(--critical); margin-top:2px;">⚠ Esse produto já veio com pesos diferentes: ${pesosHist.map(f=>numStr(f)).join(", ")} ${escapeHtml(baseLabel)} — confira a caixa/fardo antes de lançar.</div>` : ""}</div>
           <div class="field"><label>Unidade de medida</label><div class="val small" style="padding:9px 0;" title="Vem do cadastro do insumo em Insumos">${escapeHtml(baseLabel)}</div></div>
         </div>
         <div class="footnote" style="font-weight:600; margin-bottom:4px; opacity:.7;">Quanto pagou</div>
