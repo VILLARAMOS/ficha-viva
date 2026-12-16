@@ -17955,21 +17955,38 @@ function pcpAmostrasSalvarResp(key, valor){
 function pcpAmostrasClienteFiltroGeral(clienteFiltroBase){
   return new Set([...clienteFiltroBase].filter(id => id !== CONTRATO_HOTEL_ID && id !== CONTRATO_RB_BRAGANTINO_ID));
 }
-// compara pelo nome normalizado (sem acento/caixa) — "bate" se for igual OU se o nome do cardápio
-// começar com o nome fixo + espaço (ex. "FILÉ DE FRANGO GRELHADO" bate com a fixa "FILÉ DE FRANGO").
-function pcpAmostraEhFixa(nomeItem, nomesFixos){
+// 16/12/2026: critério de "já é fixo" (regra 6) É MAIS ESTREITO que a lista impressa — o pedido do
+// Marcelo cita explicitamente "filé de frango GRELHADO" e "ovo FRITO" (não "filé de frango"/"ovo"
+// genéricos). Arroz/Feijão/Omelete, por não terem variação nomeada parecida no cardápio real, continuam
+// com correspondência por prefixo (match="prefixo"); Filé de frango e Ovo usam match="exato" — assim
+// "FILÉ DE FRANGO À PARMEGIANA" ou "OVO POCHÊ" (preparações diferentes) NÃO são engolidas pela fixa e
+// ganham etiqueta própria; só "FILÉ DE FRANGO GRELHADO" (ou nome igual) é tratado como duplicata.
+// Víés proposital: entre imprimir uma etiqueta a mais ou perder uma amostra de verdade, prefiro a 1ª.
+const PCP_AMOSTRAS_FIXAS_CRITERIO_DEDUP = [
+  {nome:"ARROZ", match:"prefixo"},
+  {nome:"FEIJÃO", match:"prefixo"},
+  {nome:"FILÉ DE FRANGO GRELHADO", match:"exato"},
+  {nome:"OMELETE", match:"prefixo"},
+  {nome:"OVO FRITO", match:"exato"},
+  // Água não entra aqui (não existe como preparação de cardápio) — fica só na lista impressa.
+];
+function pcpAmostraEhFixa(nomeItem){
   const n = normalizeText(nomeItem);
-  return nomesFixos.some(fx => { const nf = normalizeText(fx); return n === nf || n.startsWith(nf + " "); });
+  return PCP_AMOSTRAS_FIXAS_CRITERIO_DEDUP.some(({nome, match}) => {
+    const nf = normalizeText(nome);
+    return match === "exato" ? n === nf : (n === nf || n.startsWith(nf + " "));
+  });
 }
 // junta receitas (com ficha) + diretos (sem ficha) do `res` já calculado pro turno certo, filtra só
-// PROTEÍNA/GUARNIÇÃO, tira o que já é fixo, e deduplica por nome — "não repetir preparação dentro do
-// mesmo turno" (regra 6), mesmo que apareça em 2+ cardápios/variações diferentes.
-function pcpAmostrasVariaveisDoRes(res, nomesFixos){
+// PROTEÍNA/GUARNIÇÃO, tira o que já é fixo (ver PCP_AMOSTRAS_FIXAS_CRITERIO_DEDUP), e deduplica por nome
+// — "não repetir preparação dentro do mesmo turno" (regra 6), mesmo que apareça em 2+ cardápios/variações
+// diferentes.
+function pcpAmostrasVariaveisDoRes(res){
   const vistos = new Set();
   const itens = [];
   const consome = (nome, grupo) => {
     if(!PCP_AMOSTRAS_GRUPOS_VARIAVEIS.includes(grupo)) return;
-    if(pcpAmostraEhFixa(nome, nomesFixos)) return;
+    if(pcpAmostraEhFixa(nome)) return;
     const chave = normalizeText(nome);
     if(vistos.has(chave)) return;
     vistos.add(chave);
@@ -17995,9 +18012,9 @@ function pcpAmostrasMontarEtiquetas(semana, dia, unidadeFiltro, clienteFiltro, r
   const resJantar = pcpCalcularDia(semana, dia, unidadeFiltro, new Set(["jantar"]), clienteFiltroGeral);
   const resCeia = pcpCalcularDia(semana, dia, unidadeFiltro, new Set(["ceia"]), clienteFiltroGeral);
   return [
-    ...pcpAmostrasBlocoTurno("almoco", PCP_AMOSTRAS_FIXAS_ALMOCO, pcpAmostrasVariaveisDoRes(resAlmoco, PCP_AMOSTRAS_FIXAS_ALMOCO), dataTxt, respAlmoco),
-    ...pcpAmostrasBlocoTurno("jantar", PCP_AMOSTRAS_FIXAS_JANTAR_CEIA, pcpAmostrasVariaveisDoRes(resJantar, PCP_AMOSTRAS_FIXAS_JANTAR_CEIA), dataTxt, respJantarCeia),
-    ...pcpAmostrasBlocoTurno("ceia", PCP_AMOSTRAS_FIXAS_JANTAR_CEIA, pcpAmostrasVariaveisDoRes(resCeia, PCP_AMOSTRAS_FIXAS_JANTAR_CEIA), dataTxt, respJantarCeia),
+    ...pcpAmostrasBlocoTurno("almoco", PCP_AMOSTRAS_FIXAS_ALMOCO, pcpAmostrasVariaveisDoRes(resAlmoco), dataTxt, respAlmoco),
+    ...pcpAmostrasBlocoTurno("jantar", PCP_AMOSTRAS_FIXAS_JANTAR_CEIA, pcpAmostrasVariaveisDoRes(resJantar), dataTxt, respJantarCeia),
+    ...pcpAmostrasBlocoTurno("ceia", PCP_AMOSTRAS_FIXAS_JANTAR_CEIA, pcpAmostrasVariaveisDoRes(resCeia), dataTxt, respJantarCeia),
   ];
 }
 // só saladas, só almoço, só cardápio geral (regra 5 — Hotel/RB ficam de fora de propósito, mesmo filtro
