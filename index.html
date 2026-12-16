@@ -1269,6 +1269,9 @@ function renderSuprimentoPedidoTab(){
       ? `<button type="button" class="btn small ghost" data-sup-extra="${seq+1}" title="Abrir um pedido extra pra este destino nesta semana, sem mexer no que já foi separado/entregue">+ Pedido extra</button>` : "";
     const botaoCancelarExtra = (ehExtra && nadaSalvoAinda)
       ? `<button type="button" class="btn small ghost" data-sup-cancelar-extra="${seq}" title="Fechar esta caixa extra (nada foi salvo nela ainda)">Cancelar pedido extra</button>` : "";
+    // 16/12/2026, pedido do Marcelo: folha pro estoquista separar os itens — só lê o que já está
+    // salvo neste pedido (não grava nada). Ver imprimirSuprimentoSeparacao.
+    const botaoImprimirSeparacao = `<button type="button" class="btn small ghost" data-sup-imprimir="${seq}" title="Gera a folha de separação deste pedido (Limpeza/temperos + Café/suco), só leitura"><i class="ico" data-lucide="printer"></i>Imprimir lista de separação</button>`;
     return `<div class="panel" style="margin-bottom:14px;">
       <div class="panel-head">
         <h3><i class="ico" data-lucide="clipboard-list"></i>Pedido / separação — ${escapeHtml(destino.nome)} <span class="chip neutral" style="font-weight:400;">${escapeHtml(rotuloSemana(suprimentoSemanaSel))} · ${escapeHtml(intervaloSemana(suprimentoSemanaSel))}</span>${ehExtra ? ` <span class="chip warn" style="font-weight:400;">Pedido extra ${seq}</span>` : ""}</h3>
@@ -1276,7 +1279,7 @@ function renderSuprimentoPedidoTab(){
           ${statusChip}
           ${status==="rascunho" ? `<button class="btn primary" data-sup-fechar="${seq}"><i class="ico" data-lucide="check-check"></i>Fechar separação</button>` : ""}
           ${status==="separado" ? `<button class="btn small" data-sup-entregue="${seq}"><i class="ico" data-lucide="truck"></i>Marcar entregue</button>` : ""}
-          ${botaoExtra}${botaoCancelarExtra}
+          ${botaoExtra}${botaoCancelarExtra}${botaoImprimirSeparacao}
         </div>
       </div>
       <div class="panel-body">
@@ -1350,6 +1353,10 @@ function renderSuprimentoPedidoTab(){
   sub.querySelectorAll("[data-sup-cancelar-extra]").forEach(b => b.addEventListener("click", () => {
     suprimentoExtrasAbertos.delete(suprimentoChaveExtra(destino.tipo, destino.id, suprimentoSemanaSel, parseInt(b.dataset.supCancelarExtra, 10)));
     renderSuprimentoPedidoTab();
+  }));
+  sub.querySelectorAll("[data-sup-imprimir]").forEach(b => b.addEventListener("click", () => {
+    const seq = parseInt(b.dataset.supImprimir, 10) || 0;
+    imprimirSuprimentoSeparacao(destino.tipo, destino.id, suprimentoSemanaSel, seq);
   }));
   // editar estoque local/ajuste recalcula o sugerido automaticamente, A MENOS que o pedido final já
   // tenha sido editado manualmente antes (preserva a escolha do usuário em vez de sobrescrever).
@@ -4189,6 +4196,174 @@ function printHeadStyle(){
 }
 function printHeadHtml(){
   return `<div class="print-head"><img src="${PRINT_LOGO_URL}" alt="Villa Ramos"><div class="org">Grupo Villa Ramos</div></div>`;
+}
+
+/* ================= Suprimento — impressão da lista de separação (16/12/2026) =================
+   Pedido do Marcelo: folha pro estoquista separar os itens, no formato da planilha antiga
+   ("Ficha Técnica de Custos" / faixa verde / CLIENTE em vermelho) — de propósito DIFERENTE do
+   padrão de impressão do resto do sistema (printHeadStyle/printHeadHtml, faixa vinho), porque é
+   o formato que o estoquista já reconhece. Só lê dados já salvos no pedido — nunca grava nada. */
+
+// 16/12/2026, pedido do Marcelo: mapa fixo de dia de entrega -> nome do destino (igual aparece em
+// suprimentoDestinos()), usado só pelo botão "Imprimir todas do dia de entrega". É frágil de
+// propósito simples: casa pelo NOME. Se o nome de um cliente mudar no cadastro de Contratos (em
+// Vendas/Contratos), esse mapa para de achar ele — ajustar aqui também quando isso acontecer.
+const SUPRIMENTO_DIA_ENTREGA = {
+  "Segunda": ["MPT", "Compacta", "Aubicon Fábrica"],
+  "Terça":   ["TC Inox", "Aubicon CD", "Omniteca"],
+  "Quarta":  ["Edan", "Starminas"],
+};
+
+// remove observação interna entre colchetes do nome do insumo (ex. "[fundido em PLÁSTICO FILME]") —
+// só na folha impressa, não mexe no nome cadastrado.
+function suprimentoNomeSemColchetes(nome){
+  return (nome || "").replace(/\s*\[[^\]]*\]\s*/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function suprimentoSeparacaoTabelaHtml(destinoTipo, destinoId, semana, seq, listaId, somenteComPedido){
+  const minimosMapa = suprimentoMinimoPorDestino(destinoTipo, destinoId);
+  const pedido = suprimentoPedidoAtual(destinoTipo, destinoId, semana, seq);
+  const itensDoPedido = new Map(((pedido && pedido.itens) || []).map(it => [it.insumo_id, it]));
+  const rows = [...minimosMapa.keys()]
+    .map(id => insumos.get(id) ? {id, ...insumos.get(id)} : null)
+    .filter(r => r && r.suprimento_lista === listaId)
+    .sort((a,b) => normalizeText(a.nome).localeCompare(normalizeText(b.nome)));
+  const linhas = rows.map(r => {
+    const min = minimosMapa.get(r.id);
+    const it = itensDoPedido.get(r.id);
+    const estoqueLocal = (it && it.estoque_local!==null && it.estoque_local!==undefined) ? it.estoque_local : null;
+    const ajuste = it ? (it.ajuste||0) : 0;
+    const sugerido = suprimentoCalcularSugerido(estoqueLocal||0, ajuste||0, min?min.minimo_qtd:0);
+    const final = (it && it.pedido_final!==null && it.pedido_final!==undefined) ? it.pedido_final : sugerido;
+    const temPedido = (final||0) > 0.0005;
+    return {
+      nome: suprimentoNomeSemColchetes(r.nome),
+      minimoTxt: (min && min.minimo_regra_texto ? min.minimo_regra_texto : "").toUpperCase(),
+      estoqueTxt: estoqueLocal!==null ? fmtNum(estoqueLocal,3) : "",
+      pedidoTxt: temPedido ? fmtNum(final,3) : "",
+      temPedido,
+    };
+  });
+  const filtradas = somenteComPedido ? linhas.filter(l => l.temPedido) : linhas;
+  if(!filtradas.length) return `<tr><td colspan="5" class="sep-vazio">Nenhum item${somenteComPedido?" com pedido":""} nesta lista.</td></tr>`;
+  return filtradas.map(l => `<tr>
+    <td class="sep-insumo">${escapeHtml(l.nome)}</td>
+    <td class="sep-minimo">${escapeHtml(l.minimoTxt)}</td>
+    <td class="sep-num">${escapeHtml(l.estoqueTxt)}</td>
+    <td class="sep-num${l.temPedido?" sep-pedido-on":""}">${escapeHtml(l.pedidoTxt)}</td>
+    <td class="sep-conf"></td>
+  </tr>`).join("");
+}
+
+function suprimentoSeparacaoFolhaHtml(destino, semana, listaInfo, linhasHtml, pedido){
+  const info = _infoSemana(semana);
+  const mesNome = info ? ((info.partes && info.partes.length) ? info.partes[0].nome : info.nome) : "";
+  const avisoRascunho = (!pedido || pedido.status === "rascunho")
+    ? `<div class="sep-aviso">PEDIDO AINDA NÃO FECHADO — conferir antes de separar, os valores de "Pedido" ainda podem mudar</div>` : "";
+  return `<div class="sep-folha">
+      <div class="sep-titulo"><img src="${PRINT_LOGO_URL}" alt="Villa Ramos"><div>Ficha Técnica de Custos</div></div>
+      <div class="sep-subtitulo">LISTA DE SUPRIMENTOS PARA AS UNIDADES</div>
+      <div class="sep-linha-grupo">
+        <div>GRUPO: INDUSTRIAL / UNIDADES</div>
+        <div>Semana: ${escapeHtml(String(semana))}</div>
+        <div>Mês de referência: ${escapeHtml((mesNome||"").toUpperCase())}</div>
+      </div>
+      <div class="sep-cliente">CLIENTE: ${escapeHtml((destino.nome||"").toUpperCase())}</div>
+      ${avisoRascunho}
+      <div class="sep-lista-titulo">${escapeHtml(listaInfo.curto)}</div>
+      <table class="sep-tabela">
+        <thead><tr><th>LISTA BASE DE INSUMOS</th><th>MÍNIMO</th><th>ESTOQUE LOCAL</th><th>PEDIDO</th><th>CONFERÊNCIA</th></tr></thead>
+        <tbody>${linhasHtml}</tbody>
+      </table>
+    </div>`;
+}
+
+function suprimentoSeparacaoClienteHtml(destino, semana, seq, somenteComPedido){
+  const pedido = suprimentoPedidoAtual(destino.tipo, destino.id, semana, seq);
+  return SUPRIMENTO_LISTAS.map(lista => {
+    const linhasHtml = suprimentoSeparacaoTabelaHtml(destino.tipo, destino.id, semana, seq, lista.id, somenteComPedido);
+    return suprimentoSeparacaoFolhaHtml(destino, semana, lista, linhasHtml, pedido);
+  }).join("");
+}
+
+function imprimirSuprimentoSeparacao(destinoTipo, destinoId, semana, seq){
+  const destinoInicial = suprimentoDestinos().find(d => d.tipo===destinoTipo && (d.id||null)===(destinoId||null));
+  if(!destinoInicial){ showAlert("Destino não encontrado."); return; }
+  const w = window.open("", "_blank");
+  if(!w){ showAlert("O navegador bloqueou a janela de impressão. Permita pop-ups para imprimir."); return; }
+  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Lista de separação — ${escapeHtml(destinoInicial.nome)} — ${escapeHtml(rotuloSemana(semana))}</title>
+    <style>
+      body{font-family:Arial,Helvetica,sans-serif; color:#111; margin:0;}
+      .sep-toolbar{display:flex; align-items:center; gap:16px; padding:12px 18px; background:#f4f4f4; border-bottom:1px solid #ccc; position:sticky; top:0;}
+      .sep-toolbar label{font-size:13px; display:flex; align-items:center; gap:6px;}
+      .sep-toolbar button{font-family:inherit; font-size:13px; padding:6px 14px; border:1px solid #888; border-radius:4px; background:#fff; cursor:pointer;}
+      .sep-toolbar button.primary{background:#7a2328; color:#fff; border-color:#7a2328;}
+      .sep-folha{width:190mm; margin:14mm auto; font-size:11.5pt;}
+      .sep-folha:not(:last-child){page-break-after:always;}
+      .sep-titulo{display:flex; align-items:center; justify-content:center; gap:10px; background:#C6EFCE; border:1px solid #000; padding:8px; font-weight:700; font-size:15pt;}
+      .sep-titulo img{height:34px; width:auto;}
+      .sep-subtitulo{text-align:center; background:#C6EFCE; border:1px solid #000; border-top:none; padding:6px; font-weight:700;}
+      .sep-linha-grupo{display:flex; border:1px solid #000; border-top:none;}
+      .sep-linha-grupo div{flex:1; padding:5px 8px; border-left:1px solid #000;}
+      .sep-linha-grupo div:first-child{border-left:none;}
+      .sep-cliente{text-align:center; border:1px solid #000; border-top:none; padding:6px; color:#c00000; font-weight:700;}
+      .sep-aviso{text-align:center; padding:6px; font-weight:700; font-size:10.5pt; color:#8a5a00; background:#fff6d9; border:1px solid #000; border-top:none;}
+      .sep-lista-titulo{text-align:center; border:1px solid #000; border-top:none; padding:5px; font-weight:700; background:#eef7ef;}
+      .sep-tabela{width:100%; border-collapse:collapse;}
+      .sep-tabela th, .sep-tabela td{border:1px solid #000; padding:5px 8px;}
+      .sep-tabela th{background:#C6EFCE; font-weight:700;}
+      .sep-insumo{text-align:left;}
+      .sep-minimo, .sep-num, .sep-conf{text-align:center;}
+      .sep-pedido-on{background:#70AD47; color:#000; font-weight:700;}
+      .sep-vazio{text-align:center; color:#777; padding:14px;}
+      @media print{
+        .no-print{display:none;}
+        .sep-folha{margin:0 auto;}
+        *{-webkit-print-color-adjust:exact; print-color-adjust:exact; color-adjust:exact;}
+      }
+      @page{ size:A4 portrait; margin:12mm; }
+    </style></head><body>
+    <div class="sep-toolbar no-print">
+      <label><input type="checkbox" id="sep-chk-somente"> Só itens com pedido</label>
+      <button type="button" id="sep-btn-imprimir" class="primary">Imprimir</button>
+      <button type="button" id="sep-btn-dia">Imprimir todas do dia de entrega</button>
+      <button type="button" id="sep-btn-fechar">Fechar</button>
+    </div>
+    <div id="sep-corpo"></div>
+    </body></html>`);
+  w.document.close();
+  let somenteDestinoAtual = true;
+  function montar(){
+    const somenteComPedido = w.document.getElementById("sep-chk-somente").checked;
+    let html = "";
+    if(somenteDestinoAtual){
+      html = suprimentoSeparacaoClienteHtml(destinoInicial, semana, seq, somenteComPedido);
+    } else {
+      const diaAchado = Object.keys(SUPRIMENTO_DIA_ENTREGA).find(dia =>
+        SUPRIMENTO_DIA_ENTREGA[dia].some(nome => normalizeText(nome)===normalizeText(destinoInicial.nome)));
+      if(!diaAchado){
+        showAlert(`"${destinoInicial.nome}" não está no mapa de dias de entrega (SUPRIMENTO_DIA_ENTREGA, no código) — imprimindo só este cliente.`);
+        html = suprimentoSeparacaoClienteHtml(destinoInicial, semana, seq, somenteComPedido);
+      } else {
+        const nomesDoDia = SUPRIMENTO_DIA_ENTREGA[diaAchado];
+        const todosDestinos = suprimentoDestinos();
+        const faltando = [];
+        nomesDoDia.forEach(nome => {
+          const d = todosDestinos.find(x => normalizeText(x.nome)===normalizeText(nome));
+          if(!d){ faltando.push(`${nome} (cliente não encontrado no cadastro)`); return; }
+          if(!suprimentoPedidoAtual(d.tipo, d.id, semana, 0)) faltando.push(`${nome} (sem pedido salvo nesta semana)`);
+          html += suprimentoSeparacaoClienteHtml(d, semana, 0, somenteComPedido);
+        });
+        if(faltando.length) showAlert("Atenção — não entraram (ou entraram em branco) na impressão de " + diaAchado + ":\n" + faltando.join("\n"));
+      }
+    }
+    w.document.getElementById("sep-corpo").innerHTML = html;
+  }
+  w.document.getElementById("sep-chk-somente").addEventListener("change", montar);
+  w.document.getElementById("sep-btn-imprimir").addEventListener("click", () => w.print());
+  w.document.getElementById("sep-btn-dia").addEventListener("click", () => { somenteDestinoAtual = false; montar(); });
+  w.document.getElementById("sep-btn-fechar").addEventListener("click", () => w.close());
+  montar();
 }
 
 function imprimirListaContagem(semana, unidade, mostrarInativos){
