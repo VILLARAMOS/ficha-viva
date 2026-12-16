@@ -14163,8 +14163,24 @@ function renderOrcamento(){
   const totOrcMes = [...orcMesPorBloco.values()].reduce((a,b)=>a+b,0);
   const totCompMes = [...compMesPorBloco.values()].reduce((a,b)=>a+b,0);
   const totUtilMes = [...utilMesPorBloco.values()].reduce((a,b)=>a+b,0);
-  const usoMes = totOrcMes > 0 ? totCompMes/totOrcMes : null;
-  const usoRealMes = totOrcMes > 0 ? totUtilMes/totOrcMes : null;
+
+  // Split CMV (insumos) x Descartáveis e Limpeza (15/12/2026, pedido do Marcelo): o card único
+  // misturava matéria-prima com descartáveis/limpeza, que não tem nada a ver com CMV — mesma
+  // separação já usada no Painel (ver GRUPO_LIMPEZA_DESCARTAVEIS/totalCompradoCmvMes), só que
+  // reaproveitando os mapas por bloco já calculados acima em vez de rodar tudo de novo.
+  const orcadoLimp = orcMesPorBloco.get(GRUPO_LIMPEZA_DESCARTAVEIS) || 0;
+  const compradoLimp = compMesPorBloco.get(GRUPO_LIMPEZA_DESCARTAVEIS) || 0;
+  const utilLimp = utilMesPorBloco.get(GRUPO_LIMPEZA_DESCARTAVEIS) || 0;
+  const orcadoCmv = totOrcMes - orcadoLimp;
+  const compradoCmv = totCompMes - compradoLimp;
+  const utilCmv = totUtilMes - utilLimp;
+
+  // CMV real (15/12/2026, pedido do Marcelo): Comprado (só matéria-prima) ÷ Faturamento apurado do
+  // mês — mesma lógica já usada no card "CMV Real (compras)" do Painel (visaoNegocioBloco), trazida
+  // pra cá porque é a leitura que a compradora/diretoria usa pra saber se a compra tá descolada da
+  // venda. Não distingue Refeição x Café (isso já existe no Painel); aqui é só o geral.
+  const faturamentoMes = apurarResumoMes(orcamentoMesSel, orcamentoEscopoSel, indiceCardapioAlmoco(), indiceCafeSemana()).receita;
+  const cmvReal = (compradoCmv > 0 && faturamentoMes > 0.005) ? compradoCmv / faturamentoMes : null;
 
   function celula(o, c, u){
     if(orcamentoMetricaSel === "saldo") return (o || c) ? saldoChip(o-c, o) : "—";
@@ -14183,15 +14199,33 @@ function renderOrcamento(){
       </div>
     </div>
     <div class="vn-unidade" style="margin-bottom:16px;">
-      <div class="vn-unidade-head"><h3>Orçado × Comprado × Saldo</h3><span class="vn-unidade-chip">${escapeHtml(ORCAMENTO_ESCOPO_ROTULO[orcamentoEscopoSel] || "Grupo inteiro")}</span></div>
+      <div class="vn-unidade-head"><h3>CMV — Insumos</h3><span class="vn-unidade-chip">${escapeHtml(ORCAMENTO_ESCOPO_ROTULO[orcamentoEscopoSel] || "Grupo inteiro")}</span></div>
       <div class="vn-grid">
-        <div class="vn-card"><div class="vn-label">Orçado — ${escapeHtml(mes.nome)}</div><div class="vn-value">${fmtMoney(totOrcMes)}</div></div>
-        <div class="vn-card"><div class="vn-label">Comprado (pedidos)</div><div class="vn-value">${fmtMoney(totCompMes)}</div><div class="vn-sub">${usoMes!==null?fmtPct(usoMes):"—"} do orçado já pedido ao fornecedor</div></div>
-        <div class="vn-card"><div class="vn-label">Utilizado (baixa real)</div><div class="vn-value">${fmtMoney(totUtilMes)}</div><div class="vn-sub">${usoRealMes!==null?fmtPct(usoRealMes):"—"} do orçado já baixado no estoque</div></div>
-        <div class="vn-card vn-card-fat ${saldoCls(totOrcMes-totCompMes, totOrcMes)}" style="grid-column:1 / -1;">
-          <div class="vn-label">Saldo do mês</div>
-          <div class="vn-value">${fmtMoney(totOrcMes-totCompMes)}</div>
-          <div class="vn-sub">Orçado <b>${fmtMoney(totOrcMes)}</b> − Comprado <b>${fmtMoney(totCompMes)}</b></div>
+        <div class="vn-card"><div class="vn-label">Orçado — ${escapeHtml(mes.nome)}</div><div class="vn-value">${fmtMoney(orcadoCmv)}</div></div>
+        <div class="vn-card"><div class="vn-label">Comprado (pedidos)</div><div class="vn-value">${fmtMoney(compradoCmv)}</div><div class="vn-sub">${orcadoCmv>0?fmtPct(compradoCmv/orcadoCmv):"—"} do orçado já pedido ao fornecedor</div></div>
+        <div class="vn-card"><div class="vn-label">Utilizado (baixa real)</div><div class="vn-value">${fmtMoney(utilCmv)}</div><div class="vn-sub">${orcadoCmv>0?fmtPct(utilCmv/orcadoCmv):"—"} do orçado já baixado no estoque</div></div>
+        <div class="vn-card vn-card-fat ${cmvReal!==null?cmvCls(cmvReal, CMV_FAIXAS_PADRAO[orcamentoEscopoSel==="filial"?"filial_ref":"matriz_ref"]):"neutral"}" style="grid-column:1 / -1;">
+          <div class="vn-label">CMV real do mês</div>
+          <div class="vn-value">${cmvReal!==null?fmtPct(cmvReal):"—"}</div>
+          <div class="vn-sub">${faturamentoMes>0.005?`Comprado <b>${fmtMoney(compradoCmv)}</b> ÷ Faturamento <b>${fmtMoney(faturamentoMes)}</b>`:"sem faturamento apurado no mês"}</div>
+        </div>
+        <div class="vn-card vn-card-fat ${saldoCls(orcadoCmv-compradoCmv, orcadoCmv)}" style="grid-column:1 / -1;">
+          <div class="vn-label">Saldo do mês — CMV</div>
+          <div class="vn-value">${fmtMoney(orcadoCmv-compradoCmv)}</div>
+          <div class="vn-sub">Orçado <b>${fmtMoney(orcadoCmv)}</b> − Comprado <b>${fmtMoney(compradoCmv)}</b></div>
+        </div>
+      </div>
+    </div>
+    <div class="vn-unidade" style="margin-bottom:16px;">
+      <div class="vn-unidade-head"><h3>Descartáveis e Limpeza</h3><span class="vn-unidade-chip">${escapeHtml(ORCAMENTO_ESCOPO_ROTULO[orcamentoEscopoSel] || "Grupo inteiro")}</span></div>
+      <div class="vn-grid">
+        <div class="vn-card"><div class="vn-label">Orçado — ${escapeHtml(mes.nome)}</div><div class="vn-value">${fmtMoney(orcadoLimp)}</div><div class="vn-sub">estimativa fixa por refeição, não é previsão real de consumo</div></div>
+        <div class="vn-card"><div class="vn-label">Comprado (pedidos)</div><div class="vn-value">${fmtMoney(compradoLimp)}</div><div class="vn-sub">${orcadoLimp>0?fmtPct(compradoLimp/orcadoLimp):"—"} do orçado já pedido ao fornecedor</div></div>
+        <div class="vn-card"><div class="vn-label">Utilizado (baixa real)</div><div class="vn-value">${fmtMoney(utilLimp)}</div><div class="vn-sub">${orcadoLimp>0?fmtPct(utilLimp/orcadoLimp):"—"} do orçado já baixado no estoque</div></div>
+        <div class="vn-card vn-card-fat ${saldoCls(orcadoLimp-compradoLimp, orcadoLimp)}" style="grid-column:1 / -1;">
+          <div class="vn-label">Saldo do mês — Descartáveis e Limpeza</div>
+          <div class="vn-value">${fmtMoney(orcadoLimp-compradoLimp)}</div>
+          <div class="vn-sub">Orçado <b>${fmtMoney(orcadoLimp)}</b> − Comprado <b>${fmtMoney(compradoLimp)}</b></div>
         </div>
       </div>
     </div>
