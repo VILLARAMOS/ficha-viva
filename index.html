@@ -18036,9 +18036,39 @@ function pcpAmostrasMontarEtiquetasSalada(semana, dia, unidadeFiltro, clienteFil
   res.diretos.forEach(d => consome(d.nome, d.grupo));
   return nomes.map(nome => ({ linha1:"ALMOÇO 10H", linha2:nome, linha3:dataTxt, linha4: respSalada||"" }));
 }
-// janela de impressão — mesmo padrão de pcpEtiquetasProdutoImprimir (window.open + document.write +
-// @page 60×40mm, 1 etiqueta por página), layout de etiqueta diferente (4 linhas centralizadas, caixa
-// alta, negrito, sem linha divisória — modelo do papel que já usam hoje, ver pedido do Marcelo).
+// 16/12/2026 (bug reportado pelo Marcelo): função ÚNICA pra toda janela de impressão nova (etiquetas de
+// produto, amostras, amostras de salada) — antes cada uma chamava w.print() na hora, logo depois de
+// document.close(), sem esperar a aba terminar de carregar/montar o layout; o Chrome às vezes travava
+// nessa corrida (aba fica "carregando" e a tela de impressão nunca abre). Agora espera w.onload (+300ms de
+// folga pra fonte/layout assentar) e tem uma rede de segurança (setTimeout 1s) pro caso do onload não
+// disparar pra um documento escrito via document.write. w.onafterprint fecha a aba sozinha.
+// NÃO mexi nas outras janelas de impressão do sistema (Açougue, Saladas/Sobremesas, etc.) — só nas 2 que o
+// Marcelo apontou (pcpAmostrasAbrirJanela/pcpEtiquetasProdutoImprimir) + a de amostras de salada (usa a
+// mesma pcpAmostrasAbrirJanela). Ponto em aberto: reparei que várias outras (ex. Açougue, Saladas/
+// Sobremesas) têm o MESMO padrão antigo (document.close(); w.focus(); w.print(); direto) e podem sofrer do
+// mesmo travamento — não toquei nelas porque não foram pedidas, mas vale confirmar com ele se quer o mesmo
+// conserto lá.
+function abrirJanelaImpressao(titulo, htmlBody, css){
+  const w = window.open("", "_blank");
+  if(!w){ showAlert("O navegador bloqueou a janela de impressão. Permita pop-ups para imprimir."); return null; }
+  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(titulo)}</title><style>${css}</style></head><body>${htmlBody}</body></html>`);
+  w.document.close();
+  let jaImprimiu = false;
+  const imprimir = () => {
+    if(jaImprimiu) return;
+    jaImprimiu = true;
+    try{ w.focus(); w.print(); }catch(e){}
+  };
+  w.onload = () => setTimeout(imprimir, 300);
+  setTimeout(imprimir, 1000); // rede de segurança — ver comentário acima
+  w.onafterprint = () => { try{ w.close(); }catch(e){} };
+  return w;
+}
+// janela de impressão das etiquetas de amostra — mesmo padrão de pcpEtiquetasProdutoImprimir (via
+// abrirJanelaImpressao), layout de etiqueta diferente (4 linhas centralizadas, caixa alta, negrito, sem
+// linha divisória — modelo do papel que já usam hoje, ver pedido do Marcelo). `etiquetas` pode já vir
+// concatenada de vários dias (ver pcpImprimirAmostras/pcpImprimirAmostrasSalada) — cada etiqueta já quebra
+// página sozinha, então não precisa de marcação extra pra separar dia de dia.
 function pcpAmostrasAbrirJanela(titulo, etiquetas){
   if(!etiquetas.length){ showAlert("Nada a imprimir — nenhuma etiqueta gerada pra este dia."); return; }
   const ETQ_LARGURA_MM = 60, ETQ_ALTURA_MM = 40;
@@ -18049,10 +18079,7 @@ function pcpAmostrasAbrirJanela(titulo, etiquetas){
       <div class="l3">${escapeHtml(e.linha3)}</div>
       <div class="l4">${escapeHtml(e.linha4)}</div>
     </div>`).join("");
-  const w = window.open("", "_blank");
-  if(!w){ showAlert("O navegador bloqueou a janela de impressão. Permita pop-ups para imprimir."); return; }
-  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(titulo)}</title>
-    <style>
+  const css = `
       @page{ size:${ETQ_LARGURA_MM}mm ${ETQ_ALTURA_MM}mm; margin:0; }
       *{ box-sizing:border-box; }
       body{ font-family:Arial,Helvetica,sans-serif; color:#000; margin:0; }
@@ -18066,10 +18093,8 @@ function pcpAmostrasAbrirJanela(titulo, etiquetas){
       .etq-am .l2{ font-size:12px; font-weight:700; text-transform:uppercase; line-height:1.15; margin:1.5mm 0; overflow:hidden; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; }
       .etq-am .l3{ font-size:15px; font-weight:700; }
       .etq-am .l4{ font-size:15px; font-weight:700; text-transform:uppercase; }
-    </style></head><body>
-    ${cards}
-  </body></html>`);
-  w.document.close(); w.focus(); w.print();
+  `;
+  abrirJanelaImpressao(titulo, cards, css);
 }
 
 // modal pequeno pro(s) responsável(eis), pré-preenchido com o último valor salvo (localStorage) — mesmo
@@ -18104,18 +18129,23 @@ function pcpAmostrasAbrirModalResponsavel(titulo, campos, onImprimir){
 }
 // `dias` é um array (1 por dia marcado na tela) — o modal de responsável só abre 1 VEZ (ele mora no
 // mesmo #picker-root da tela toda; abrir de novo por dia, em sequência síncrona, sobrescreveria o
-// anterior antes da pessoa conseguir responder) e, depois de confirmado, abre 1 janela de impressão por
-// dia — mesmo padrão de "Imprimir etiquetas" (pcpEtiquetasProdutoImprimir, 1 chamada por dia).
+// anterior antes da pessoa conseguir responder). 16/12/2026 (bug reportado pelo Marcelo): antes, depois de
+// confirmado, abria 1 janela de impressão POR DIA (várias abas, várias telas de impressão empilhadas,
+// piorava o travamento) — agora concatena as etiquetas de todos os dias marcados e chama
+// pcpAmostrasAbrirJanela 1 VEZ só, impressão única. Cada etiqueta já quebra página sozinha (CSS
+// page-break-after em .etq-am), então não precisa de nada a mais pra separar um dia do outro.
+function pcpAmostrasTituloComDias(prefixo, dias, semana){
+  const diasTxt = dias.length === 1 ? DIA_LABEL[dias[0]] : dias.map(d => DIA_LABEL[d]).join("/");
+  return `${prefixo} — ${escapeHtml(diasTxt)}, ${escapeHtml(rotuloSemana(semana))}`;
+}
 function pcpImprimirAmostras(semana, dias, unidadeFiltro, clienteFiltro){
   if(!dias.length) return;
   pcpAmostrasAbrirModalResponsavel("Imprimir amostras — responsável", [
     {label:"Responsável Almoço", key:LS_AMOSTRAS_RESP_ALMOCO},
     {label:"Responsável Jantar/Ceia", key:LS_AMOSTRAS_RESP_JANTAR_CEIA},
   ], ([respAlmoco, respJantarCeia]) => {
-    dias.forEach(dia => {
-      const etiquetas = pcpAmostrasMontarEtiquetas(semana, dia, unidadeFiltro, clienteFiltro, respAlmoco, respJantarCeia);
-      pcpAmostrasAbrirJanela(`Amostras — ${escapeHtml(DIA_LABEL[dia])}, ${escapeHtml(rotuloSemana(semana))}`, etiquetas);
-    });
+    const etiquetas = dias.flatMap(dia => pcpAmostrasMontarEtiquetas(semana, dia, unidadeFiltro, clienteFiltro, respAlmoco, respJantarCeia));
+    pcpAmostrasAbrirJanela(pcpAmostrasTituloComDias("Amostras", dias, semana), etiquetas);
   });
 }
 function pcpImprimirAmostrasSalada(semana, dias, unidadeFiltro, clienteFiltro){
@@ -18123,14 +18153,15 @@ function pcpImprimirAmostrasSalada(semana, dias, unidadeFiltro, clienteFiltro){
   pcpAmostrasAbrirModalResponsavel("Imprimir amostras de salada — responsável", [
     {label:"Responsável Salada", key:LS_AMOSTRAS_RESP_SALADA},
   ], ([respSalada]) => {
-    dias.forEach(dia => {
-      const etiquetas = pcpAmostrasMontarEtiquetasSalada(semana, dia, unidadeFiltro, clienteFiltro, respSalada);
-      pcpAmostrasAbrirJanela(`Amostras de salada — ${escapeHtml(DIA_LABEL[dia])}, ${escapeHtml(rotuloSemana(semana))}`, etiquetas);
-    });
+    const etiquetas = dias.flatMap(dia => pcpAmostrasMontarEtiquetasSalada(semana, dia, unidadeFiltro, clienteFiltro, respSalada));
+    pcpAmostrasAbrirJanela(pcpAmostrasTituloComDias("Amostras de salada", dias, semana), etiquetas);
   });
 }
 
-function pcpEtiquetasProdutoImprimir(res){
+// monta só os dados da etiqueta (sem abrir janela) — usado por pcpEtiquetasProdutoImprimir pra 1 `res` ou
+// pra vários concatenados (ver abaixo). `dataTxt` vai dentro de cada etiqueta (não só 1 vez fora) porque,
+// ao concatenar vários dias numa impressão só, cada etiqueta precisa mostrar a data do SEU dia.
+function pcpEtiquetasProdutoMontar(res){
   const dataTxt = fmtDataCompleta(dataDoDia(res.semana, res.dia));
   const etiquetas = [];
   res.clientes.forEach(cli => {
@@ -18142,20 +18173,29 @@ function pcpEtiquetasProdutoImprimir(res){
     // ainda precisa excluir a linha injetada por substituição (produtoId !== null), que suco nunca tem.
     res.receitas.forEach(r => {
       const entradas = pcpEntradasClientePorItem(r, cli.id).filter(x => x.produtoId !== null);
-      if(entradas.length) etiquetas.push({ cliente: cli.nome, produto: r.nome, pesoTxt: pcpFmtQtd(entradas.reduce((s,x)=>s+x.qtd,0), r.fichaId) });
+      if(entradas.length) etiquetas.push({ cliente: cli.nome, produto: r.nome, pesoTxt: pcpFmtQtd(entradas.reduce((s,x)=>s+x.qtd,0), r.fichaId), dataTxt });
     });
     res.diretos.forEach(d => {
       const entradas = pcpEntradasClientePorItem(d, cli.id);
-      if(entradas.length) etiquetas.push({ cliente: cli.nome, produto: d.nome, pesoTxt: `${fmtNum(entradas.reduce((s,x)=>s+x.qtd,0),2)} ${d.unidade||""}` });
+      if(entradas.length) etiquetas.push({ cliente: cli.nome, produto: d.nome, pesoTxt: `${fmtNum(entradas.reduce((s,x)=>s+x.qtd,0),2)} ${d.unidade||""}`, dataTxt });
     });
     // Substituições (21/10/2026, pedido do Marcelo): etiqueta em QUANTIDADE (unidades a produzir — já com
     // multiplicador do item + 1 de amostra por lançamento), não em kg. Direto de pcpListaSubstituicoes (não
     // via porCliente de `receitas`, que só guarda kg) pra não arredondar/duplicar errado.
     pcpListaSubstituicoes(res.dia, cli.id).forEach(s => {
       const f = fichas.get(s.fichaId);
-      etiquetas.push({ cliente: cli.nome, produto: `${f ? f.nome : s.fichaId} (substituição)`, pesoTxt: `${fmtNum(pcpUnidadesSubstituicao(s),0)} un.` });
+      etiquetas.push({ cliente: cli.nome, produto: `${f ? f.nome : s.fichaId} (substituição)`, pesoTxt: `${fmtNum(pcpUnidadesSubstituicao(s),0)} un.`, dataTxt });
     });
   });
+  return etiquetas;
+}
+// aceita 1 `res` (compatibilidade com a visão "Ambas", que sempre manda 1 só) OU uma lista de `res` (1 por
+// dia marcado, visão normal) — 16/12/2026 (bug reportado pelo Marcelo): antes, quando vários dias estavam
+// marcados, o chamador rodava isso 1 vez por dia (1 aba por dia, várias telas de impressão empilhadas, o
+// Chrome travava); agora concatena as etiquetas de todos os dias e abre 1 janela/impressão só.
+function pcpEtiquetasProdutoImprimir(resOuLista){
+  const lista = Array.isArray(resOuLista) ? resOuLista : [resOuLista];
+  const etiquetas = lista.flatMap(pcpEtiquetasProdutoMontar);
   if(!etiquetas.length){ showAlert("Nada a produzir neste dia — nenhuma etiqueta a gerar."); return; }
   // 60×40mm (15/10/2026, confirmado com o Marcelo: impressora térmica, rolo em tamanho padrão) — 1 etiqueta
   // por "página" (page-break-after), não grid: rolo contínuo, a impressora térmica avança/corta etiqueta a
@@ -18166,12 +18206,9 @@ function pcpEtiquetasProdutoImprimir(res){
     <div class="etq">
       <div class="etq-cliente">${escapeHtml(e.cliente)}</div>
       <div class="etq-produto">${escapeHtml(e.produto)}</div>
-      <div class="etq-rodape"><span>${escapeHtml(e.pesoTxt)}</span><span>${escapeHtml(dataTxt)}</span></div>
+      <div class="etq-rodape"><span>${escapeHtml(e.pesoTxt)}</span><span>${escapeHtml(e.dataTxt)}</span></div>
     </div>`).join("");
-  const w = window.open("", "_blank");
-  if(!w){ showAlert("O navegador bloqueou a janela de impressão. Permita pop-ups para imprimir."); return; }
-  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Etiquetas — ${escapeHtml(DIA_LABEL[res.dia])}, ${escapeHtml(rotuloSemana(res.semana))}</title>
-    <style>
+  const css = `
       @page{ size:${ETQ_LARGURA_MM}mm ${ETQ_ALTURA_MM}mm; margin:0; }
       *{ box-sizing:border-box; }
       body{ font-family:Arial,Helvetica,sans-serif; color:#000; margin:0; }
@@ -18184,10 +18221,9 @@ function pcpEtiquetasProdutoImprimir(res){
       .etq-cliente{ font-size:9px; text-transform:uppercase; letter-spacing:.02em; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
       .etq-produto{ font-size:13px; font-weight:700; line-height:1.2; margin:1.5mm 0; overflow:hidden; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; }
       .etq-rodape{ display:flex; justify-content:space-between; align-items:baseline; font-size:11px; font-weight:700; border-top:1px solid #000; padding-top:1.5mm; }
-    </style></head><body>
-    ${cards}
-  </body></html>`);
-  w.document.close(); w.focus(); w.print();
+  `;
+  const titulo = pcpAmostrasTituloComDias("Etiquetas", lista.map(r => r.dia), lista[0].semana);
+  abrirJanelaImpressao(titulo, cards, css);
 }
 
 // Romaneio por rota: agrupa os MESMOS clientes/itens de pcpCalcularDia por contratos.rota_id (atribuição
@@ -23678,13 +23714,18 @@ async function renderPCP(){
       }
     });
     // "Imprimir etiquetas" (10/11/2026): saiu do topbar, entrou junto dos outros botões de impressão da
-    // Produção — mesmo critério de dias/clientes selecionados, 1 impressão por dia marcado.
+    // Produção — mesmo critério de dias/clientes selecionados. 16/12/2026 (bug reportado pelo Marcelo):
+    // antes chamava pcpEtiquetasProdutoImprimir 1 vez por dia (1 aba por dia); agora junta os `res` dos
+    // dias confirmados num array só e chama 1 vez — pcpEtiquetasProdutoImprimir concatena e imprime tudo
+    // de uma vez.
     const btnEtiquetas = document.getElementById("pcp-imprimir-etiquetas");
     if(btnEtiquetas) btnEtiquetas.addEventListener("click", async () => {
+      const resConfirmados = [];
       for(const r of prodResList){
         if(!(await pcpConfirmarSubstituicoesRevisadas(r.dia, unidadeFiltro))) continue;
-        pcpEtiquetasProdutoImprimir(r);
+        resConfirmados.push(r);
       }
+      if(resConfirmados.length) pcpEtiquetasProdutoImprimir(resConfirmados);
     });
     // "Imprimir amostras"/"Imprimir amostras de salada" (16/12/2026): 1 janela de responsável + impressão
     // por dia marcado, igual "Imprimir etiquetas" acima — mesmo critério de dias/unidade/clientes da tela.
