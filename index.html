@@ -17921,6 +17921,198 @@ function pcpVolumeBind(content){
 // é só mudar ETQ_LARGURA_MM/ETQ_ALTURA_MM dentro da função.
 // (Botão "Volume total" removido 10/11/2026, pedido do Marcelo: imprimia praticamente a mesma coisa que
 // "Composição principal", que ficou como botão único de impressão agregada.)
+/* ===================================================================== Etiquetas de amostras
+   (16/12/2026, pedido do Marcelo — Produção da cozinha) — diferente da etiqueta de CUBA acima
+   (pcpEtiquetasProdutoImprimir, por cliente/peso): aqui é 1 etiqueta por PREPARAÇÃO do cardápio do
+   dia (pra guardar a amostra do prato), sem cliente nenhum envolvido. Reaproveita o mesmo @page 60×40mm
+   e a mesma janela de impressão (window.open + document.write), só com um layout de etiqueta
+   diferente (4 linhas centralizadas, sem divisória). */
+
+// Itens que SEMPRE saem, independente do cardápio do dia — ver regra 6 (não duplicar quando o
+// cardápio já traz um desses). ALMOÇO tem 6; JANTAR/CEIA tem 2 a mais (Batata frita, X-salada).
+const PCP_AMOSTRAS_FIXAS_ALMOCO = ["ARROZ","FEIJÃO","FILÉ DE FRANGO","OVO","OMELETE","ÁGUA"];
+const PCP_AMOSTRAS_FIXAS_JANTAR_CEIA = ["ARROZ","FEIJÃO","FILÉ DE FRANGO","OVO","OMELETE","ÁGUA","BATATA FRITA","X-SALADA"];
+// só esses grupos entram como "variável" (proteína + as 3 guarnições) — Base/Base arroz/Base feijão
+// ficam de fora de propósito (já cobertos pelas fixas Arroz/Feijão); Salada/Sobremesa/Suco/Extra/Prato
+// completo ficam de fora por pedido explícito (regra 6).
+const PCP_AMOSTRAS_GRUPOS_VARIAVEIS = ["PROTEÍNA","GUARNIÇÃO DE LEGUMES","GUARNIÇÃO DE MASSAS","GUARNIÇÃO DE SECOS"];
+const PCP_AMOSTRAS_TURNO_LABEL = { almoco:"ALMOÇO 10H", jantar:"JANTAR 19H", ceia:"CEIA 22H" };
+const LS_AMOSTRAS_RESP_ALMOCO = "fv-pcp-amostras-resp-almoco";
+const LS_AMOSTRAS_RESP_JANTAR_CEIA = "fv-pcp-amostras-resp-jantarceia";
+const LS_AMOSTRAS_RESP_SALADA = "fv-pcp-amostras-resp-salada";
+
+function pcpAmostrasLerResp(key){
+  try{ return localStorage.getItem(key) || ""; }catch(e){ return ""; }
+}
+function pcpAmostrasSalvarResp(key, valor){
+  try{ localStorage.setItem(key, valor || ""); }catch(e){ /* localStorage pode falhar (modo privado/cota) — best-effort, igual ao resto do sistema */ }
+}
+
+// "CARDÁPIO GERAL do dia" (regras 4 e 5): o grupo inteiro (ou a seleção de clientes já marcada na tela,
+// mesmo filtro que "Imprimir etiquetas" já respeita), MENOS Hotel e RB Bragantino — eles têm cardápio
+// próprio, fora do "geral". Ponto em aberto já avisado ao Marcelo: se outro cliente também tiver cardápio
+// próprio divergente do geral no futuro, esse filtro (só Hotel/RB) para de bastar — revisitar junto.
+function pcpAmostrasClienteFiltroGeral(clienteFiltroBase){
+  return new Set([...clienteFiltroBase].filter(id => id !== CONTRATO_HOTEL_ID && id !== CONTRATO_RB_BRAGANTINO_ID));
+}
+// compara pelo nome normalizado (sem acento/caixa) — "bate" se for igual OU se o nome do cardápio
+// começar com o nome fixo + espaço (ex. "FILÉ DE FRANGO GRELHADO" bate com a fixa "FILÉ DE FRANGO").
+function pcpAmostraEhFixa(nomeItem, nomesFixos){
+  const n = normalizeText(nomeItem);
+  return nomesFixos.some(fx => { const nf = normalizeText(fx); return n === nf || n.startsWith(nf + " "); });
+}
+// junta receitas (com ficha) + diretos (sem ficha) do `res` já calculado pro turno certo, filtra só
+// PROTEÍNA/GUARNIÇÃO, tira o que já é fixo, e deduplica por nome — "não repetir preparação dentro do
+// mesmo turno" (regra 6), mesmo que apareça em 2+ cardápios/variações diferentes.
+function pcpAmostrasVariaveisDoRes(res, nomesFixos){
+  const vistos = new Set();
+  const itens = [];
+  const consome = (nome, grupo) => {
+    if(!PCP_AMOSTRAS_GRUPOS_VARIAVEIS.includes(grupo)) return;
+    if(pcpAmostraEhFixa(nome, nomesFixos)) return;
+    const chave = normalizeText(nome);
+    if(vistos.has(chave)) return;
+    vistos.add(chave);
+    itens.push(nome);
+  };
+  res.receitas.forEach(r => consome(r.nome, r.grupo));
+  res.diretos.forEach(d => consome(d.nome, d.grupo));
+  return itens;
+}
+function pcpAmostrasBlocoTurno(turnoId, nomesFixos, itensVariaveis, dataTxt, responsavel){
+  return [...nomesFixos, ...itensVariaveis].map(nome => ({
+    linha1: PCP_AMOSTRAS_TURNO_LABEL[turnoId], linha2: nome, linha3: dataTxt, linha4: responsavel || "",
+  }));
+}
+// monta a lista completa de etiquetas de amostras (preparações) do dia: Almoço (todas as variações,
+// inclusive Hotel/RB) → Jantar (só cardápio geral) → Ceia (só cardápio geral) — ordem pedida (regra 4).
+// `clienteFiltro` é o mesmo Set já usado na tela (prodClienteFiltro) — respeita a seleção de
+// clientes/unidade que já está em tela, igual "Imprimir etiquetas" já faz.
+function pcpAmostrasMontarEtiquetas(semana, dia, unidadeFiltro, clienteFiltro, respAlmoco, respJantarCeia){
+  const dataTxt = fmtDataCompleta(dataDoDia(semana, dia));
+  const clienteFiltroGeral = pcpAmostrasClienteFiltroGeral(clienteFiltro);
+  const resAlmoco = pcpCalcularDia(semana, dia, unidadeFiltro, new Set(["almoco"]), clienteFiltro);
+  const resJantar = pcpCalcularDia(semana, dia, unidadeFiltro, new Set(["jantar"]), clienteFiltroGeral);
+  const resCeia = pcpCalcularDia(semana, dia, unidadeFiltro, new Set(["ceia"]), clienteFiltroGeral);
+  return [
+    ...pcpAmostrasBlocoTurno("almoco", PCP_AMOSTRAS_FIXAS_ALMOCO, pcpAmostrasVariaveisDoRes(resAlmoco, PCP_AMOSTRAS_FIXAS_ALMOCO), dataTxt, respAlmoco),
+    ...pcpAmostrasBlocoTurno("jantar", PCP_AMOSTRAS_FIXAS_JANTAR_CEIA, pcpAmostrasVariaveisDoRes(resJantar, PCP_AMOSTRAS_FIXAS_JANTAR_CEIA), dataTxt, respJantarCeia),
+    ...pcpAmostrasBlocoTurno("ceia", PCP_AMOSTRAS_FIXAS_JANTAR_CEIA, pcpAmostrasVariaveisDoRes(resCeia, PCP_AMOSTRAS_FIXAS_JANTAR_CEIA), dataTxt, respJantarCeia),
+  ];
+}
+// só saladas, só almoço, só cardápio geral (regra 5 — Hotel/RB ficam de fora de propósito, mesmo filtro
+// pcpAmostrasClienteFiltroGeral do bloco acima).
+function pcpAmostrasMontarEtiquetasSalada(semana, dia, unidadeFiltro, clienteFiltro, respSalada){
+  const dataTxt = fmtDataCompleta(dataDoDia(semana, dia));
+  const clienteFiltroGeral = pcpAmostrasClienteFiltroGeral(clienteFiltro);
+  const res = pcpCalcularDia(semana, dia, unidadeFiltro, new Set(["almoco"]), clienteFiltroGeral);
+  const vistos = new Set();
+  const nomes = [];
+  const consome = (nome, grupo) => {
+    if(grupo !== "SALADA") return;
+    const chave = normalizeText(nome);
+    if(vistos.has(chave)) return;
+    vistos.add(chave);
+    nomes.push(nome);
+  };
+  res.receitas.forEach(r => consome(r.nome, r.grupo));
+  res.diretos.forEach(d => consome(d.nome, d.grupo));
+  return nomes.map(nome => ({ linha1:"ALMOÇO 10H", linha2:nome, linha3:dataTxt, linha4: respSalada||"" }));
+}
+// janela de impressão — mesmo padrão de pcpEtiquetasProdutoImprimir (window.open + document.write +
+// @page 60×40mm, 1 etiqueta por página), layout de etiqueta diferente (4 linhas centralizadas, caixa
+// alta, negrito, sem linha divisória — modelo do papel que já usam hoje, ver pedido do Marcelo).
+function pcpAmostrasAbrirJanela(titulo, etiquetas){
+  if(!etiquetas.length){ showAlert("Nada a imprimir — nenhuma etiqueta gerada pra este dia."); return; }
+  const ETQ_LARGURA_MM = 60, ETQ_ALTURA_MM = 40;
+  const cards = etiquetas.map(e => `
+    <div class="etq-am">
+      <div class="l1">${escapeHtml(e.linha1)}</div>
+      <div class="l2">${escapeHtml(e.linha2)}</div>
+      <div class="l3">${escapeHtml(e.linha3)}</div>
+      <div class="l4">${escapeHtml(e.linha4)}</div>
+    </div>`).join("");
+  const w = window.open("", "_blank");
+  if(!w){ showAlert("O navegador bloqueou a janela de impressão. Permita pop-ups para imprimir."); return; }
+  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(titulo)}</title>
+    <style>
+      @page{ size:${ETQ_LARGURA_MM}mm ${ETQ_ALTURA_MM}mm; margin:0; }
+      *{ box-sizing:border-box; }
+      body{ font-family:Arial,Helvetica,sans-serif; color:#000; margin:0; }
+      .etq-am{
+        width:${ETQ_LARGURA_MM}mm; height:${ETQ_ALTURA_MM}mm; padding:2mm 3mm;
+        display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center;
+        page-break-after:always; break-after:page; overflow:hidden;
+      }
+      .etq-am:last-child{ page-break-after:auto; break-after:auto; }
+      .etq-am .l1{ font-size:15px; font-weight:700; text-transform:uppercase; }
+      .etq-am .l2{ font-size:12px; font-weight:700; text-transform:uppercase; line-height:1.15; margin:1.5mm 0; overflow:hidden; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; }
+      .etq-am .l3{ font-size:15px; font-weight:700; }
+      .etq-am .l4{ font-size:15px; font-weight:700; text-transform:uppercase; }
+    </style></head><body>
+    ${cards}
+  </body></html>`);
+  w.document.close(); w.focus(); w.print();
+}
+
+// modal pequeno pro(s) responsável(eis), pré-preenchido com o último valor salvo (localStorage) — mesmo
+// componente .modal-overlay/.modal usado no resto do sistema (ver abrirBuscaInsumoModal), montado em
+// #picker-root. `campos` é [{label, key}], `onImprimir(valores)` recebe os valores NA MESMA ORDEM.
+function pcpAmostrasAbrirModalResponsavel(titulo, campos, onImprimir){
+  const root = document.getElementById("picker-root");
+  if(!root){ onImprimir(campos.map(c => pcpAmostrasLerResp(c.key))); return; } // defensivo, não deveria faltar
+  const valoresIniciais = campos.map(c => pcpAmostrasLerResp(c.key));
+  root.innerHTML = `
+    <div class="modal-overlay" id="am-resp-ov">
+      <div class="modal" style="max-width:420px;">
+        <div class="modal-head"><h2>${escapeHtml(titulo)}</h2><button class="close-x" id="am-resp-close">&times;</button></div>
+        <div class="modal-body">
+          ${campos.map((c,i) => `<div class="field"><label>${escapeHtml(c.label)}</label><input type="text" id="am-resp-${i}" value="${escapeHtml(valoresIniciais[i])}" autofocus></div>`).join("")}
+        </div>
+        <div class="modal-foot">
+          <button class="btn ghost" id="am-resp-cancelar">Cancelar</button>
+          <button class="btn primary" id="am-resp-imprimir">Imprimir</button>
+        </div>
+      </div>
+    </div>`;
+  const fechar = () => { root.innerHTML = ""; };
+  document.getElementById("am-resp-close").onclick = fechar;
+  document.getElementById("am-resp-cancelar").onclick = fechar;
+  document.getElementById("am-resp-imprimir").onclick = () => {
+    const valores = campos.map((c,i) => document.getElementById(`am-resp-${i}`).value.trim());
+    campos.forEach((c,i) => pcpAmostrasSalvarResp(c.key, valores[i]));
+    fechar();
+    onImprimir(valores);
+  };
+}
+// `dias` é um array (1 por dia marcado na tela) — o modal de responsável só abre 1 VEZ (ele mora no
+// mesmo #picker-root da tela toda; abrir de novo por dia, em sequência síncrona, sobrescreveria o
+// anterior antes da pessoa conseguir responder) e, depois de confirmado, abre 1 janela de impressão por
+// dia — mesmo padrão de "Imprimir etiquetas" (pcpEtiquetasProdutoImprimir, 1 chamada por dia).
+function pcpImprimirAmostras(semana, dias, unidadeFiltro, clienteFiltro){
+  if(!dias.length) return;
+  pcpAmostrasAbrirModalResponsavel("Imprimir amostras — responsável", [
+    {label:"Responsável Almoço", key:LS_AMOSTRAS_RESP_ALMOCO},
+    {label:"Responsável Jantar/Ceia", key:LS_AMOSTRAS_RESP_JANTAR_CEIA},
+  ], ([respAlmoco, respJantarCeia]) => {
+    dias.forEach(dia => {
+      const etiquetas = pcpAmostrasMontarEtiquetas(semana, dia, unidadeFiltro, clienteFiltro, respAlmoco, respJantarCeia);
+      pcpAmostrasAbrirJanela(`Amostras — ${escapeHtml(DIA_LABEL[dia])}, ${escapeHtml(rotuloSemana(semana))}`, etiquetas);
+    });
+  });
+}
+function pcpImprimirAmostrasSalada(semana, dias, unidadeFiltro, clienteFiltro){
+  if(!dias.length) return;
+  pcpAmostrasAbrirModalResponsavel("Imprimir amostras de salada — responsável", [
+    {label:"Responsável Salada", key:LS_AMOSTRAS_RESP_SALADA},
+  ], ([respSalada]) => {
+    dias.forEach(dia => {
+      const etiquetas = pcpAmostrasMontarEtiquetasSalada(semana, dia, unidadeFiltro, clienteFiltro, respSalada);
+      pcpAmostrasAbrirJanela(`Amostras de salada — ${escapeHtml(DIA_LABEL[dia])}, ${escapeHtml(rotuloSemana(semana))}`, etiquetas);
+    });
+  });
+}
+
 function pcpEtiquetasProdutoImprimir(res){
   const dataTxt = fmtDataCompleta(dataDoDia(res.semana, res.dia));
   const etiquetas = [];
@@ -23311,6 +23503,8 @@ async function renderPCP(){
         <button class="btn small primary" id="pcp-imprimir-receitas-producao">Receitas do dia</button>
         <button class="btn small primary" id="pcp-imprimir-cardapios-dia">Cardápios do dia</button>
         <button class="btn small primary" id="pcp-imprimir-etiquetas">Imprimir etiquetas</button>
+        <button class="btn small primary" id="pcp-imprimir-amostras">Imprimir amostras</button>
+        <button class="btn small primary" id="pcp-imprimir-amostras-salada">Imprimir amostras de salada</button>
       </div>
       ${prodResList.map((r,i) => `<div data-pcp-dia-bloco="${prodDiasAtivos[i]}">${multiDia ? `<div class="panel-head" style="margin:20px 0 10px; border:none;"><h3>${DIA_LABEL[prodDiasAtivos[i]]}</h3></div>` : ""}${pcpProducaoHtml(r, margemPct)}</div>`).join("")}
       <div class="panel-head" style="margin:20px 0 10px; border:none;"><h3><i class="ico" data-lucide="scale"></i>Volume por cliente</h3></div>
@@ -23474,6 +23668,20 @@ async function renderPCP(){
         if(!(await pcpConfirmarSubstituicoesRevisadas(r.dia, unidadeFiltro))) continue;
         pcpEtiquetasProdutoImprimir(r);
       }
+    });
+    // "Imprimir amostras"/"Imprimir amostras de salada" (16/12/2026): 1 janela de responsável + impressão
+    // por dia marcado, igual "Imprimir etiquetas" acima — mesmo critério de dias/unidade/clientes da tela.
+    const btnAmostras = document.getElementById("pcp-imprimir-amostras");
+    if(btnAmostras) btnAmostras.addEventListener("click", async () => {
+      const diasConfirmados = [];
+      for(const dia of prodDiasAtivos){ if(await pcpConfirmarSubstituicoesRevisadas(dia, unidadeFiltro)) diasConfirmados.push(dia); }
+      pcpImprimirAmostras(pcpSemanaSel, diasConfirmados, unidadeFiltro, prodClienteFiltro);
+    });
+    const btnAmostrasSalada = document.getElementById("pcp-imprimir-amostras-salada");
+    if(btnAmostrasSalada) btnAmostrasSalada.addEventListener("click", async () => {
+      const diasConfirmados = [];
+      for(const dia of prodDiasAtivos){ if(await pcpConfirmarSubstituicoesRevisadas(dia, unidadeFiltro)) diasConfirmados.push(dia); }
+      pcpImprimirAmostrasSalada(pcpSemanaSel, diasConfirmados, unidadeFiltro, prodClienteFiltro);
     });
     content.querySelectorAll("button[data-pcp-imprimir-receita]").forEach(btn => {
       btn.addEventListener("click", () => {
