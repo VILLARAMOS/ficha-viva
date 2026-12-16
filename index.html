@@ -2952,6 +2952,14 @@ function blocoDoInsumo(insumoId){
   const ins = insumos.get(insumoId);
   return (ins && ins.grupo_compra) || "SEM GRUPO";
 }
+// 16/12/2026, pedido do Marcelo: lançamento retroativo/ajuste (nota fiscal consolidada, sem o insumo
+// específico) não tem insumo_id — não dá pra inventar um insumo só pra classificar (estragaria histórico
+// de preço/estoque daquele insumo). Em vez disso, o item pode trazer grupo_compra_manual (definido olhando
+// o histórico de compras do mesmo fornecedor) — essa função é o ponto único que decide o bloco de um item
+// de pedido, com o manual como prioridade.
+function blocoDoItemPedido(it){
+  return (it && it.grupo_compra_manual) || blocoDoInsumo(it && it.insumo_id);
+}
 
 /* ---- histórico de preço por insumo e sugestão de fornecedor — base pro alerta de preço e pros pedidos sugeridos ---- */
 const ALERTA_PRECO_LIMIAR = 0.15; // 15% acima da média do mês anterior já acende o alerta na tela do pedido
@@ -13403,7 +13411,7 @@ async function openPedidoModal(id, opts){
       <div class="pd-line" data-i="${i}" style="border:1px solid var(--border); border-radius:10px; padding:12px 12px 8px; margin-bottom:10px;">
         <div class="footnote" style="font-weight:600; margin-bottom:4px; opacity:.7;">O que comprou</div>
         <div class="field-row" style="margin-bottom:8px;">
-          <div class="field" style="grid-column:span 2;"><label>Produto</label><input type="text" class="pd-nome" list="pd-insumo-list" autocomplete="off" value="${escapeHtml(l.nome||"")}" placeholder="Buscar produto de compra…"><div class="footnote" style="margin-top:2px;">${l.insumo_id ? escapeHtml(blocoDoInsumo(l.insumo_id)) : (l.nome ? '<span style="color:var(--critical);">produto não encontrado — escolha da lista</span>' : "")}</div><div class="footnote pd-ultimo" style="margin-top:2px;"></div></div>
+          <div class="field" style="grid-column:span 2;"><label>Produto</label><input type="text" class="pd-nome" list="pd-insumo-list" autocomplete="off" value="${escapeHtml(l.nome||"")}" placeholder="Buscar produto de compra…"><div class="footnote" style="margin-top:2px;">${l.insumo_id ? escapeHtml(blocoDoInsumo(l.insumo_id)) : (l.grupo_compra_manual ? escapeHtml(l.grupo_compra_manual) + " (classificado manualmente, sem insumo vinculado)" : (l.nome ? '<span style="color:var(--critical);">produto não encontrado — escolha da lista</span>' : ""))}</div><div class="footnote pd-ultimo" style="margin-top:2px;"></div></div>
           <div class="field"><label>Qtd. de embalagens</label><input type="number" step="0.001" min="0" class="pd-qtd" value="${l.quantidade!=null?l.quantidade:""}"></div>
           <div class="field"><label>Embalagem</label>
             <select class="pd-embtipo">
@@ -13744,7 +13752,7 @@ function openPedidoDetalhe(id, opts){
               <thead><tr><th>Insumo</th><th style="text-align:right;">Pedido</th><th>Un.</th><th style="text-align:right;">Recebido</th><th>Diferença</th></tr></thead>
               <tbody id="cf-tbody">
                 ${itens.map((it,i) => `<tr>
-                  <td class="name-cell">${escapeHtml(it.nome)}<div class="tag-sheet">${escapeHtml(blocoDoInsumo(it.insumo_id))}</div></td>
+                  <td class="name-cell">${escapeHtml(it.nome)}<div class="tag-sheet">${escapeHtml(blocoDoItemPedido(it))}</div></td>
                   <td class="num-cell">${fmtNum(it.quantidade,3)}</td>
                   <td>${escapeHtml(it.unidade||"—")}</td>
                   <td class="num-cell"><input type="number" step="0.001" min="0" class="cf-rec" data-i="${i}" value="${conf[i].rec!==null?conf[i].rec:""}" placeholder="—" style="width:96px; text-align:right;"></td>
@@ -14089,6 +14097,12 @@ function orcadoPorBlocoSemana(mesId, escopo){
   });
   return {mes, porSemanaBloco};
 }
+// 16/12/2026, pedido do Marcelo: igual ao Orçado (que já filtra por DIA via mesDoDia, ver comentário em
+// CALENDARIO_BASE_MS), o Comprado passa a contar só os pedidos cuja data_pedido real cai dentro do mês
+// (mesId), mesmo numa semana de virada (ex. semana 9 = 26/10–01/11) que aparece nos dois meses. Antes, a
+// semana inteira contava pro mês inteiro — um pedido de outubro, numa semana que também toca novembro,
+// inflava o "Comprado" de novembro (e o CMV real, que usa esse total). Isso também corrige o "Total do
+// mês" da tabela (que é a soma das colunas de semana) e o totalCompradoCmvMes usado no Painel.
 function compradoPorBlocoSemana(mesId, escopo){
   const mes = MESES_REFERENCIA.find(m => m.id === mesId);
   if(!mes) return null;
@@ -14098,8 +14112,9 @@ function compradoPorBlocoSemana(mesId, escopo){
       const semUso = p.semana_referencia != null ? p.semana_referencia : p.semana;
       if(semUso !== semana) return;
       if(escopo !== "todos" && pedidoUnidade(p) !== escopo) return;
+      if(String(p.data_pedido||"").slice(0,7) !== mesId) return;
       (p.itens||[]).forEach(it => {
-        const grupo = blocoDoInsumo(it.insumo_id);
+        const grupo = blocoDoItemPedido(it);
         porBloco.set(grupo, (porBloco.get(grupo)||0) + (it.quantidade||0)*(it.preco_unitario||0));
       });
     });
@@ -14120,6 +14135,7 @@ function utilizadoPorBlocoSemana(mesId, escopo){
     if(!/^baixa_pcp_/.test(m.tipo||"")) return;
     if(!(m.quantidade < 0)) return;
     if(escopo !== "todos" && m.unidade !== escopo) return;
+    if(String(m.data||"").slice(0,7) !== mesId) return; // 16/12/2026: mesma correção de virada de semana do Comprado
     const porBloco = porSemanaMap.get(semanaDaData(m.data));
     if(!porBloco) return;
     const grupo = blocoDoInsumo(m.insumo_id);
