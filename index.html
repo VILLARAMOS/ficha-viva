@@ -350,6 +350,16 @@ tbody tr:hover{background:var(--surface-alt);}
 .es-wrap .btn{display:inline-flex; align-items:center; justify-content:center; gap:7px; height:36px; padding:0 14px; white-space:nowrap;}
 .es-wrap .btn.small{height:30px; padding:0 11px; gap:5px;}
 
+/* ---- Inventário mobile (18/12/2026, pedido do Marcelo: tela enxuta só pra contagem em celular) ---- */
+.inv-mobile-top{margin-bottom:6px;}
+.inv-mobile-card{border:1px solid var(--border); border-radius:10px; padding:12px 14px; margin-bottom:10px; background:var(--surface);}
+.inv-mobile-card-head{display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:8px;}
+.inv-mobile-card-head .name-cell{font-weight:600; font-size:14.5px;}
+.inv-mobile-card-body{display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;}
+.inv-mobile-card-body input{font:inherit; font-size:16px; color:var(--text); background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:9px 11px; width:110px; text-align:right;}
+.inv-mobile-bar{position:sticky; bottom:0; display:flex; align-items:center; justify-content:space-between; gap:10px; background:var(--surface); border-top:1px solid var(--border); padding:10px 2px; margin-top:4px;}
+.inv-mobile-bar .btn{height:40px;}
+
 /* ---- Ajuda (orientações/dúvidas) ---- */
 .duvida-flutuante-btn{position:fixed; bottom:24px; right:24px; width:50px; height:50px; border-radius:50%; background:var(--accent); color:#fff; border:none; box-shadow:0 4px 14px rgba(0,0,0,.25); cursor:pointer; display:flex; align-items:center; justify-content:center; z-index:500;}
 .duvida-flutuante-btn .ico{width:24px; height:24px;}
@@ -2223,8 +2233,11 @@ const VIEW_AREA = {
   desperdicio: 'desperdicio', inventario: 'inventario'
 };
 function possoVerView(view){
-  if(view === 'ajuda' || view === 'inicio' || view === 'pedidosinternos') return true;
+  if(view === 'ajuda' || view === 'inicio') return true;
   if(meusAcessos.diretoria) return true;
+  // 18/12/2026, pedido do Marcelo: "Pedidos Internos" (ainda "Em construção") não é mais visível pra
+  // todo mundo — só pra quem já vê Suprimentos (mesmo grupo "Unidades" no menu), igual Diretoria acima.
+  if(view === 'pedidosinternos') return temAcesso('suprimentos','leitura');
   if(view === 'painel') return temAcesso('faturamento','leitura') || temAcesso('compras','leitura') || temAcesso('pcp','leitura');
   const area = VIEW_AREA[view];
   return area ? temAcesso(area, 'leitura') : false;
@@ -4320,7 +4333,90 @@ function renderInventario(){
   document.getElementById("topbar-actions").innerHTML = "";
   const content = getContentFresh();
   content.innerHTML = `<div class="es-wrap"><div id="es-sub-body"></div></div>`;
-  renderEstoqueContagem();
+  // 18/12/2026, pedido do Marcelo: em tela estreita (celular) mostra a versão enxuta — só lista de
+  // insumo, saldo do sistema, campo de contagem e "Gerar ajustes". Em desktop continua a tela de
+  // sempre (semana/unidade, KPIs, imprimir). Reage a girar o celular / redimensionar via o listener
+  // de villaMobile logo abaixo.
+  if(villaMobile.matches) renderInventarioMobile();
+  else renderEstoqueContagem();
+}
+villaMobile.addEventListener("change", () => { if(currentView === "inventario") renderInventario(); });
+
+// 18/12/2026, pedido do Marcelo: versão mobile do Inventário, bem mais enxuta que a tela de sempre —
+// só lista de insumo + saldo do sistema + campo de contagem + salvar. Mesmo motor (contagemPorSemana/
+// salvarContagemEstoque/gerarAjustesContagem) e mesmo estado (estoqueUnidadeSel/estoqueSemanaSel/
+// estoqueFilter) da tela desktop — só não mostra KPIs, imprimir, filtro de grupo e seletor manual de
+// semana (usa sempre a semana atual/mais próxima; quem precisa de outra semana usa o desktop).
+function renderInventarioMobile(){
+  const semanasBase = semanasDisponiveisVendas();
+  const semanaSugerida = Math.max(...semanasBase) + 1;
+  const semanasComContagem = [...new Set([...estoqueContagem.values()].filter(r => r.unidade === estoqueUnidadeSel).map(r => r.semana))];
+  const opcoesSemana = [...new Set([...semanasBase, semanaSugerida, semanaSugerida+1, ...semanasComContagem])].sort((a,b)=>a-b);
+  if(estoqueSemanaSel === null || !opcoesSemana.includes(estoqueSemanaSel)) estoqueSemanaSel = semanaAtualOuMaisProxima(opcoesSemana);
+
+  const contagem = contagemPorSemana(estoqueSemanaSel, estoqueUnidadeSel);
+  const saldoCalc = saldosPorUnidade(estoqueUnidadeSel);
+
+  const sub = document.getElementById("es-sub-body");
+  sub.innerHTML = `
+    <div class="inv-mobile-top">
+      <div class="seg-toggle" id="invm-un-tabs">${UNIDADES_COMPRA.map(u => `<button type="button" data-esun="${u.id}" class="${estoqueUnidadeSel===u.id?"active":""}">${u.nome}</button>`).join("")}</div>
+      <div class="footnote" style="margin:8px 0 10px;">Semana de contagem: ${escapeHtml(rotuloSemana(estoqueSemanaSel))} (${intervaloSemana(estoqueSemanaSel)})</div>
+      <div class="search-bar" style="margin-bottom:10px;">
+        <label class="v9-find">${villaIconeInsumos("search")}<input aria-label="Pesquisar" type="text" id="invm-search" placeholder="Buscar insumo…" value="${escapeHtml(estoqueFilter)}"></label>
+      </div>
+    </div>
+    <div id="invm-lista"></div>
+    <div class="inv-mobile-bar">
+      <span class="footnote" id="invm-count"></span>
+      <button class="btn primary" id="invm-gerar-ajustes"><i class="ico" data-lucide="refresh-cw"></i>Gerar ajustes</button>
+    </div>
+  `;
+  document.getElementById("invm-un-tabs").addEventListener("click", e => {
+    const b = e.target.closest("button[data-esun]"); if(!b) return;
+    estoqueUnidadeSel = b.dataset.esun;
+    renderInventarioMobile();
+  });
+  document.getElementById("invm-gerar-ajustes").addEventListener("click", async () => {
+    const n = await gerarAjustesContagem(estoqueSemanaSel, estoqueUnidadeSel);
+    if(n > 0) showAlert(`${n} ajuste(s) de saldo gerado(s) a partir desta contagem.`);
+    else if(n === 0) showAlert("Nenhuma diferença entre a contagem e o saldo calculado — nada para ajustar.");
+    renderInventarioMobile();
+  });
+  document.getElementById("invm-search").addEventListener("input", e => { estoqueFilter = e.target.value; updateListaInvMobile(contagem, saldoCalc); });
+  if(window.lucide) lucide.createIcons();
+
+  function updateListaInvMobile(contagem, saldoCalc){
+    let rows = [...insumos.entries()].map(([id,d]) => ({id, ...d})).filter(r => r.ativo !== false);
+    if(estoqueFilter.trim()) rows = rows.filter(r => normalizeText(r.nome||"").includes(normalizeText(estoqueFilter.trim())));
+    rows.sort((a,b) => normalizeText(a.nome||"").localeCompare(normalizeText(b.nome||"")));
+    document.getElementById("invm-count").textContent = `${rows.length} insumo${rows.length===1?"":"s"}`;
+    document.getElementById("invm-lista").innerHTML = rows.map(r => {
+      const row = contagem.get(r.id);
+      const dias = row ? diasDesdeContagem(row.data_contagem) : null;
+      const alerta = dias!==null && dias > ESTOQUE_DIAS_ALERTA;
+      const saldo = saldoCalc.get(r.id) || 0;
+      const saldoNegativo = saldo < -0.0005;
+      return `<div class="inv-mobile-card">
+        <div class="inv-mobile-card-head">
+          <span class="name-cell">${escapeHtml(r.nome)}</span>
+          ${saldoNegativo ? `<span class="chip critical" title="Saldo negativo — erro de lançamento, nunca é estoque físico real"><span class="dot"></span>erro</span>` : ""}
+          ${alerta?`<span class="chip warn"><span class="dot"></span>há ${dias}d</span>`:""}
+        </div>
+        <div class="inv-mobile-card-body">
+          <div class="footnote">Sistema: <strong>${fmtNum(saldo,3)}</strong> ${escapeHtml(r.unidade_medida||"")}</div>
+          <input type="number" min="0" step="0.001" inputmode="decimal" aria-label="Quantidade contada de ${escapeHtml(r.nome)}" class="invm-qtd-input" data-id="${r.id}" value="${row?row.quantidade_contada:""}" placeholder="Contagem">
+        </div>
+      </div>`;
+    }).join("") || `<div class="empty-state">Nenhum insumo encontrado com este filtro.</div>`;
+    document.getElementById("invm-lista").querySelectorAll(".invm-qtd-input").forEach(inp => {
+      inp.addEventListener("change", async () => {
+        await salvarContagemEstoque(estoqueSemanaSel, estoqueUnidadeSel, inp.dataset.id, inp.value);
+        renderInventarioMobile();
+      });
+    });
+  }
+  updateListaInvMobile(contagem, saldoCalc);
 }
 
 function renderEstoqueContagem(){
