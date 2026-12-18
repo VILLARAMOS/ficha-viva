@@ -13735,14 +13735,18 @@ function textoPedidoFornecedor(p){
     p.data_entrega_prevista ? `Entrega prevista: ${fmtDataYMD(p.data_entrega_prevista)}` : null,
     "",
     "Itens:",
-    ...p.itens.map(l => {
+    ...p.itens.flatMap(l => {
       const base = `- ${l.nome} — ${fmtNum(l.quantidade,3)} ${l.unidade||""}`.trim();
       const valorItem = (l.quantidade||0) * (l.preco_unitario||0);
       const linha = l.preco_unitario ? `${base} — ${fmtMoney(l.preco_unitario)} cada = ${fmtMoney(valorItem)}` : base;
-      // 18/12/2026, pedido da compradora: observação do produto (ex.: validade mínima exigida) precisa
-      // chegar ao fornecedor — este texto é o canal que de fato vai pra ele (WhatsApp), diferente da
-      // impressão interna, por isso entra aqui também.
-      return l.observacao_produto ? `${linha} (obs.: ${l.observacao_produto})` : linha;
+      // 18/12/2026, pedido da compradora: observação do produto (ex.: validade mínima exigida) e a
+      // observação do item do pedido (ex.: "entregar até 16h") precisam chegar ao fornecedor — este
+      // texto é o canal que de fato vai pra ele (WhatsApp), diferente da impressão interna, por isso
+      // entram aqui também, cada uma numa linha indentada logo abaixo do item (só quando preenchidas).
+      // Atenção (ver sistema-ficha-viva.md): l.observacao é o mesmo campo usado às vezes pra nota
+      // interna (ex. "veio com atraso") — a partir desta mudança ele também é visto pelo fornecedor.
+      const obs = [l.observacao, l.observacao_produto].filter(Boolean);
+      return obs.length ? [linha, `  Obs.: ${obs.join(" — ")}`] : [linha];
     }),
     "",
     `Valor total do pedido: ${fmtMoney(valorTotalItensPedido(p.itens))}`,
@@ -14306,7 +14310,10 @@ async function openPedidoModal(id, opts){
       cnpj_faturamento: document.getElementById("pd-cnpj-fat").value.trim() || null,
       observacoes: document.getElementById("pd-obs").value.trim() || null,
       valor_total: valorTotalItensPedido(itensValidos),
-      itens: itensValidos.map(l => ({ nome:l.nome, quantidade:l.quantidade, unidade: rotuloEmbalagemItem(l, insumos.get(l.insumo_id)) || l.unidade, observacao: (l.observacao||"").trim() || null })),
+      // 18/12/2026, correção (relato da compradora): este mapa foi escrito em 18/11, antes de existirem
+      // descricao_conferencia (15/12) e observacao_produto (18/12) — nunca tinha sido atualizado, por isso
+      // as duas somem ao imprimir um pedido ainda não salvo (o pedido salvo já tem os dois, via payload).
+      itens: itensValidos.map(l => ({ nome:l.nome, quantidade:l.quantidade, unidade: rotuloEmbalagemItem(l, insumos.get(l.insumo_id)) || l.unidade, observacao: (l.observacao||"").trim() || null, descricao_conferencia: (l.descricao_conferencia||"").trim() || null, observacao_produto: (l.observacao_produto||"").trim() || null })),
     });
   });
 
