@@ -3330,7 +3330,7 @@ function statusChip(st){ return `<span class="chip ${st.cls}"><span class="dot">
 function pedidoValorRecebido(p){
   return (p.itens||[]).reduce((s,it) => s + (it.quantidade_recebida != null ? it.quantidade_recebida : 0) * (it.preco_unitario||0), 0);
 }
-function novaLinhaPedido(){ return {insumo_id:null, insumo_compra_id:null, nome:"", unidade:"", fator_embalagem:null, quantidade:null, preco_unitario:null, embalagem_tipo:null, embalagem_outra:null, observacao:null, descricao_conferencia:null, observacao_produto:null}; }
+function novaLinhaPedido(){ return {insumo_id:null, insumo_compra_id:null, nome:"", unidade:"", fator_embalagem:null, quantidade:null, preco_unitario:null, embalagem_tipo:null, embalagem_outra:null, observacao:null, descricao_conferencia:null, observacao_produto:null, observacao_fornecedor:null}; }
 function valorTotalItensPedido(itens){ return (itens||[]).reduce((s,l) => s + (l.quantidade||0)*(l.preco_unitario||0), 0); }
 // 10/11/2026, pedido do Marcelo: rótulo da embalagem (usado em "unidade" pra impressão/texto ao fornecedor,
 // que já existiam e liam esse campo) agora é montado a partir do tipo fixo escolhido + peso/qtd da embalagem
@@ -13739,13 +13739,12 @@ function textoPedidoFornecedor(p){
       const base = `- ${l.nome} — ${fmtNum(l.quantidade,3)} ${l.unidade||""}`.trim();
       const valorItem = (l.quantidade||0) * (l.preco_unitario||0);
       const linha = l.preco_unitario ? `${base} — ${fmtMoney(l.preco_unitario)} cada = ${fmtMoney(valorItem)}` : base;
-      // 18/12/2026, pedido da compradora: observação do produto (ex.: validade mínima exigida) e a
-      // observação do item do pedido (ex.: "entregar até 16h") precisam chegar ao fornecedor — este
-      // texto é o canal que de fato vai pra ele (WhatsApp), diferente da impressão interna, por isso
-      // entram aqui também, cada uma numa linha indentada logo abaixo do item (só quando preenchidas).
-      // Atenção (ver sistema-ficha-viva.md): l.observacao é o mesmo campo usado às vezes pra nota
-      // interna (ex. "veio com atraso") — a partir desta mudança ele também é visto pelo fornecedor.
-      const obs = [l.observacao, l.observacao_produto].filter(Boolean);
+      // 18/12/2026, pedido da compradora + correção do Marcelo: observação do produto (fixa, do cadastro,
+      // ex. validade mínima exigida) e observação do fornecedor deste pedido (ex. "entregar até 16h")
+      // precisam chegar ao fornecedor — este texto é o canal que de fato vai pra ele (WhatsApp), diferente
+      // da impressão interna. l.observacao (nota interna, tipo "veio com atraso") fica de fora de propósito —
+      // é o campo separado criado pra isso não vazar pro fornecedor.
+      const obs = [l.observacao_produto, l.observacao_fornecedor].filter(Boolean);
       return obs.length ? [linha, `  Obs.: ${obs.join(" — ")}`] : [linha];
     }),
     "",
@@ -13800,7 +13799,7 @@ function imprimirPedidoObjeto(p){
   if(!w){ showAlert("O navegador bloqueou a janela de impressão. Permita pop-ups para imprimir."); return; }
   const f = p.fornecedor_id ? fornecedores.get(p.fornecedor_id) : (fornecedorPorNome(p.fornecedor)||null);
   const itensHtml = (p.itens||[]).map(it => `<tr>
-      <td>${escapeHtml(it.nome)}${it.descricao_conferencia ? `<br><small style="color:#555;">Conferir: ${escapeHtml(it.descricao_conferencia)}</small>` : ""}${it.observacao_produto ? `<br><small style="color:#555;">Obs. fornecedor: ${escapeHtml(it.observacao_produto)}</small>` : ""}</td>
+      <td>${escapeHtml(it.nome)}${it.descricao_conferencia ? `<br><small style="color:#555;">Conferir: ${escapeHtml(it.descricao_conferencia)}</small>` : ""}${[it.observacao_produto, it.observacao_fornecedor].filter(Boolean).length ? `<br><small style="color:#555;">Obs. fornecedor: ${escapeHtml([it.observacao_produto, it.observacao_fornecedor].filter(Boolean).join(" — "))}</small>` : ""}</td>
       <td class="num">${fmtNum(it.quantidade,3)}</td>
       <td>${escapeHtml(it.unidade||"")}</td>
       <td class="num">&nbsp;</td>
@@ -14111,7 +14110,8 @@ async function openPedidoModal(id, opts){
           <div class="field"><label>Custo da embalagem (R$)</label><input type="number" step="0.01" min="0" class="pd-preco" value="${l.preco_unitario!=null?l.preco_unitario:""}"><div class="footnote pd-alerta" style="margin-top:2px;"></div></div>
           <div class="field"><label>Custo por ${escapeHtml(baseLabel)} (R$)</label><div class="val small pd-custobase" style="padding:9px 0;" title="Calculado: Custo da embalagem ÷ Peso/qtd. na embalagem">${custoBase!=null?fmtMoney(custoBase):"—"}</div></div>
           <div class="field"><label>Valor total</label><div class="val small pd-valor" style="padding:9px 0;">${fmtMoney((l.quantidade||0)*(l.preco_unitario||0))}</div></div>
-          <div class="field" style="grid-column:span 2;"><label>Observação (opcional)</label><input type="text" class="pd-obs-item" value="${escapeHtml(l.observacao||"")}" placeholder="ex.: 3 caixas de 20 kg, veio com atraso…"></div>
+          <div class="field" style="grid-column:span 2;"><label>Observação interna (opcional)</label><input type="text" class="pd-obs-item" value="${escapeHtml(l.observacao||"")}" placeholder="ex.: 3 caixas de 20 kg, veio com atraso…"><div class="footnote" style="margin-top:2px;">18/12/2026: uso interno — sai na impressão do pedido, mas NÃO vai pro texto gerado pra o fornecedor. Pra algo que o fornecedor precisa ver, use o campo abaixo.</div></div>
+          <div class="field" style="grid-column:span 2;"><label>Observação para o fornecedor — só este pedido (opcional)</label><input type="text" class="pd-obs-forn-item" value="${escapeHtml(l.observacao_fornecedor||"")}" placeholder="ex.: entregar até 16h"><div class="footnote" style="margin-top:2px;">18/12/2026: vale só pra este pedido (não fica salva no cadastro do produto, diferente de "Observação do produto" acima). Sai na impressão e no texto gerado pra o fornecedor.</div></div>
           <div class="field"><label>&nbsp;</label><button type="button" class="btn small ghost pd-rm" style="color:var(--critical);">remover</button></div>
         </div>
       </div>`;
@@ -14232,6 +14232,8 @@ async function openPedidoModal(id, opts){
       });
       const obsItemEl = row.querySelector(".pd-obs-item");
       if(obsItemEl) obsItemEl.addEventListener("input", e => { l.observacao = e.target.value; });
+      const obsFornItemEl = row.querySelector(".pd-obs-forn-item");
+      if(obsFornItemEl) obsFornItemEl.addEventListener("input", e => { l.observacao_fornecedor = e.target.value; });
       row.querySelector(".pd-rm").addEventListener("click", () => { draft.itens.splice(i,1); if(!draft.itens.length) draft.itens.push(novaLinhaPedido()); renderLines(); refreshTotal(); scheduleAutosave(); });
     });
   }
@@ -14313,7 +14315,7 @@ async function openPedidoModal(id, opts){
       // 18/12/2026, correção (relato da compradora): este mapa foi escrito em 18/11, antes de existirem
       // descricao_conferencia (15/12) e observacao_produto (18/12) — nunca tinha sido atualizado, por isso
       // as duas somem ao imprimir um pedido ainda não salvo (o pedido salvo já tem os dois, via payload).
-      itens: itensValidos.map(l => ({ nome:l.nome, quantidade:l.quantidade, unidade: rotuloEmbalagemItem(l, insumos.get(l.insumo_id)) || l.unidade, observacao: (l.observacao||"").trim() || null, descricao_conferencia: (l.descricao_conferencia||"").trim() || null, observacao_produto: (l.observacao_produto||"").trim() || null })),
+      itens: itensValidos.map(l => ({ nome:l.nome, quantidade:l.quantidade, unidade: rotuloEmbalagemItem(l, insumos.get(l.insumo_id)) || l.unidade, observacao: (l.observacao||"").trim() || null, descricao_conferencia: (l.descricao_conferencia||"").trim() || null, observacao_produto: (l.observacao_produto||"").trim() || null, observacao_fornecedor: (l.observacao_fornecedor||"").trim() || null })),
     });
   });
 
@@ -14379,6 +14381,10 @@ async function openPedidoModal(id, opts){
         // 18/12/2026, pedido da compradora: mesmo mecanismo acima, mas pra observação que sai pro FORNECEDOR
         // (ver sincronizarObservacaoProduto abaixo).
         observacao_produto: (l.observacao_produto||"").trim() || null,
+        // 18/12/2026, pedido do Marcelo: campo separado do "observacao" interno acima — este É pro
+        // fornecedor, mas vale só pra este pedido (não atualiza o cadastro do produto, diferente de
+        // observacao_produto, porque uma instrução tipo "entregar até 16h" não é um atributo fixo do produto).
+        observacao_fornecedor: (l.observacao_fornecedor||"").trim() || null,
         ...(existing ?(() => { const orig=(existing.itens||[]).find(o=> l.insumo_compra_id ? o.insumo_compra_id===l.insumo_compra_id : o.insumo_id===l.insumo_id); return orig && orig.quantidade_recebida!=null ? {quantidade_recebida:orig.quantidade_recebida} : {}; })() : {}) })),
       valor_total: valorTotalItensPedido(itensValidos),
       observacoes: document.getElementById("pd-obs").value.trim() || null,
