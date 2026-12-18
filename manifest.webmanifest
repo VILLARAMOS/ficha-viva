@@ -1,0 +1,10 @@
+{
+ "name":"Ficha Viva","short_name":"Ficha Viva","lang":"pt-BR",
+ "id":"./","start_url":"./","scope":"./","display":"standalone",
+ "theme_color":"#802e30","background_color":"#f7f3ec",
+ "icons":[
+  {"src":"assets/fv-192.png","sizes":"192x192","type":"image/png"},
+  {"src":"assets/fv-512.png","sizes":"512x512","type":"image/png"},
+  {"src":"assets/fv-mask.png","sizes":"512x512","purpose":"maskable","type":"image/png"}
+ ]
+}

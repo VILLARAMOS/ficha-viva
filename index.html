@@ -1,4 +1,4 @@
-<title>Ficha Viva 2.0 Beta — Insumos</title>
+<title>Ficha Viva 2.0.1 Beta — Insumos</title>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <script>
@@ -7,7 +7,13 @@
 </script>
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
 <link rel="icon" type="image/png" sizes="512x512" href="assets/favicon-512.png">
-<link rel="apple-touch-icon" href="assets/favicon-180.png">
+<link rel="apple-touch-icon" href="assets/fv-180.png">
+<link rel="manifest" href="./manifest.webmanifest">
+<meta name="theme-color" content="#802e30">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="stylesheet" href="./pwa.css?v=201">
+<script src="./pwa.js?v=201"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
@@ -546,6 +552,7 @@ table.cardapio-table .autocomplete{position:relative;}
     </div>
     <p class="loginErr" id="loginErr"></p>
     <button type="submit" class="btn primary" id="loginBtn">Entrar</button>
+    <button type="button" class="btn ghost small" data-fv-install hidden>↓ Instalar aplicativo</button>
   </form>
 </div>
 
@@ -8729,6 +8736,14 @@ function renderAjuda(){
         ${subtabs.map(t => `<button type="button" data-sub="${t.id}" class="${ajudaSubTab===t.id?"active":""}"><i class="ico" data-lucide="${t.ico}"></i>${t.nome}${t.badge?`<span class="es-badge">${t.badge}</span>`:""}</button>`).join("")}
       </div>
     </div>
+    <details class="fv-install-help">
+      <summary>Instalar o Ficha Viva neste dispositivo</summary>
+      <p><b>Android</b> • No Chrome, abra o menu ⋮ e escolha “Instalar aplicativo” ou “Adicionar à tela inicial”.</p>
+      <p><b>iPhone</b> • No Safari, toque em Compartilhar e em “Adicionar à Tela de Início”. Se aparecer “Abrir como App da Web”, ative e toque em Adicionar.</p>
+      <p><b>Computador</b> • No Chrome ou Edge, use o ícone de instalação na barra de endereço ou a opção de instalar no menu.</p>
+      <p>Use seu login habitual. O aplicativo precisa de internet. Antes de atualizar, salve o trabalho.</p>
+      <button type="button" class="btn ghost small" data-fv-install hidden>↓ Instalar aplicativo</button>
+    </details>
     <div id="ajuda-sub-body"></div>
   `;
   document.getElementById("ajuda-subtabs").addEventListener("click", e => {

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+<defs><linearGradient id="wine" x2=".85" y2="1"><stop stop-color="#9c3835"/><stop offset="1" stop-color="#551426"/></linearGradient></defs>
+<rect width="512" height="512" fill="url(#wine)"/>
+<rect x="134" y="104" width="228" height="298" rx="38" fill="#fff7e7"/>
+<rect x="193" y="91" width="110" height="46" rx="19" fill="#e5b876" stroke="#872e32" stroke-width="11"/>
+<path d="M185 194h123m-123 50h76m-76 50h40" stroke="#822936" stroke-width="20" stroke-linecap="round"/>
+<circle cx="340" cy="337" r="96" fill="#155649" stroke="#742334" stroke-width="11"/>
+<path d="M290 338l34 34 65-74" fill="none" stroke="#fff7e7" stroke-width="23" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

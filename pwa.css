@@ -1,0 +1,11 @@
+[data-fv-install][hidden],#fv-update[hidden]{display:none!important}
+#loginForm [data-fv-install]{margin:8px auto 0;display:block;background:none;border:0;color:var(--text-muted);font:inherit;font-size:13px;cursor:pointer;min-height:36px}
+.fv-install-help{margin:10px 0;padding:12px 16px;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:14px;line-height:1.55}
+.fv-install-help summary{cursor:pointer;font-weight:600}
+.fv-install-help p{margin:9px 0}
+#fv-update,#fv-offline{max-width:min(380px,90vw);padding:18px;border:1px solid var(--border);border-radius:16px;background:var(--surface);color:var(--text);line-height:1.5;box-shadow:0 8px 24px #0003}
+#fv-offline{margin:auto}
+#fv-offline::backdrop{background:#20181ace}
+#fv-update{position:fixed;right:4vw;bottom:5vh;z-index:99999}
+#fv-update button{margin-top:6px}
+@media print{#fv-update,#fv-offline,.fv-install-help,[data-fv-install]{display:none!important}}
