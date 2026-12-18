@@ -685,6 +685,7 @@ const VIEWS = {
   pcp: renderPCP,
   desperdicio: renderDesperdicio,
   suprimento: renderSuprimento,
+  inventario: renderInventario,
   pedidosinternos: () => renderEmConstrucao("Pedidos Internos", "inbox"),
   ajuda: renderAjuda,
 };
@@ -1698,11 +1699,14 @@ const ORIENTACOES_POR_VIEW = {
   insumos: `
     <p><strong>Cadastro (Insumos):</strong> cadastro único de custo — toda ficha técnica lê o custo daqui, ninguém digita custo direto na ficha.</p>
     <h4>Estoque — como funciona</h4>
-    <p>Saldo por kardex: toda entrada (de pedido aprovado, movimentação ou ajuste) soma e toda baixa (manual, movimentação de saída ou PCP) subtrai o saldo em tempo real. A contagem física continua existindo para auditar esse saldo — ao gerar ajustes, a diferença entre contado e calculado é lançada como um movimento de ajuste.</p>
-    <p><strong>Contagem:</strong> lance o que tem contado de cada insumo para uma semana, de uma unidade. Isso só audita o saldo — use "Gerar ajustes" para corrigir o saldo de estoque pela contagem (a Lista de compra do mês continua descontando automaticamente pela contagem mais recente, como antes).</p>
-    <p><strong>Entradas pendentes:</strong> toda conferência de recebimento de um pedido (aba Compras → Pedidos) entra aqui como pendente. Ajuste quantidade/custo se precisar e aprove para que o saldo de estoque seja atualizado — ou rejeite se o recebimento foi lançado por engano.</p>
+    <p>Saldo por kardex: toda entrada (de pedido aprovado, movimentação ou ajuste) soma e toda baixa (manual, movimentação de saída ou PCP) subtrai o saldo em tempo real. A contagem física (área <strong>Inventário</strong>, no menu) continua existindo para auditar esse saldo — ao gerar ajustes, a diferença entre contado e calculado é lançada como um movimento de ajuste.</p>
+    <p><strong>Entradas pendentes:</strong> toda conferência de recebimento de um pedido (aba Compras → Pedidos) entra aqui como pendente. Ajuste quantidade/custo se precisar e aprove para que o saldo de estoque seja atualizado — ou rejeite se o recebimento foi lançado por engano. "Últimas entradas" mostra o histórico já aprovado, com a observação de divergência quando o recebido diferiu do pedido.</p>
     <p><strong>Movimentação interna:</strong> transfere um insumo de uma unidade para outra — gera uma baixa na origem e uma entrada no destino, já aprovadas.</p>
-    <p><strong>Baixa manual:</strong> dá baixa manual no estoque (perda, quebra, consumo não previsto, etc.). A baixa por lista de PCP usa o mesmo lançamento quando o módulo de PCP cobrir isso — por enquanto, use a baixa manual.</p>
+    <p><strong>Baixa manual:</strong> dá baixa manual no estoque (perda, quebra, consumo não previsto, etc.). "Últimas baixas" traz também as baixas de Requisição do estoque, Açougue, requisição extra e Suprimento, com a observação de cada uma.</p>
+  `,
+  inventario: `
+    <p>Contagem física do estoque, por semana e unidade (Matriz/Filial) — "dia 1" da engrenagem de estoque. Reaproveita o mesmo motor que já existia dentro de Insumos → Estoque; só mudou de lugar no menu (18/12/2026).</p>
+    <p>Lance o que tem contado de cada insumo. Isso só audita o saldo — use "Gerar ajustes" para corrigir o saldo de estoque pela contagem (a Lista de compra do mês continua descontando automaticamente pela contagem mais recente, como antes). Um login com acesso só a esta área (perfil "Inventário") pode fazer a contagem sem enxergar Entradas, Movimentação ou Baixa manual.</p>
   `,
   cardapio: `
     <p>Edição direto na tabela — refeição, marmita e café da manhã.</p>
@@ -1791,6 +1795,7 @@ const villaGrupos = [
     ["eventos","Eventos","calendar-days","Eventos contratados"]]],
   ["Operação","utensils",[
     ["insumos","Insumos","package","Base, compra e estoque"],
+    ["inventario","Inventário","list-checks","Contagem física e ajuste de saldo"],
     ["fichas","Fichas Técnicas","clipboard-list","Ingredientes e composição"],
     ["cardapio","Cardápios","utensils-crossed","Planejamento semanal"],
     ["incidencia","Incidência","activity","Perfis e mapa de carnes"],
@@ -2069,7 +2074,7 @@ function goToView(view){
   // semana SEGUINTE à de hoje (é a semana que ainda dá tempo de comprar), não na semana atual.
   if(currentView !== view){
     if(view === "cardapio") cardapioSemanaSel = null;
-    else if(view === "insumos") estoqueSemanaSel = null; // cobre a sub-aba Estoque > Contagem
+    else if(view === "insumos" || view === "inventario") estoqueSemanaSel = null; // Inventário (18/12/2026): mesma semana/engrenagem da antiga Estoque > Contagem
     else if(view === "vendas"){ vendaMesSel = null; vendaSemanaSel = null; vendaPainelMesSel = null; }
     else if(view === "pcp") pcpSemanaSel = null;
     else if(view === "suprimento") suprimentoSemanaSel = null;
@@ -2213,7 +2218,7 @@ const VIEW_AREA = {
   insumos: 'insumos', fichas: 'fichas', cardapio: 'cardapio',
   contratos: 'contratos', eventos: 'eventos', incidencia: 'incidencia', vendas: 'vendas', faturamento: 'faturamento',
   fornecedores: 'compras', compras: 'compras', orcamento: 'compras', pcp: 'pcp', suprimento: 'suprimentos',
-  desperdicio: 'desperdicio'
+  desperdicio: 'desperdicio', inventario: 'inventario'
 };
 function possoVerView(view){
   if(view === 'ajuda' || view === 'inicio' || view === 'pedidosinternos') return true;
@@ -3901,7 +3906,7 @@ let insumoGrupoFilter = "";
 let insumoMostrarInativos = false; // 18/11/2026: insumos base fundidos numa fusão ficam com ativo=false, nome com sufixo "[fundido em ...]"
 let insumoSort = {field:"nome", dir:"asc"};
 let insumoTabSel = "cadastro"; // "cadastro" (rótulo: Insumos Base) | "compra" (Insumos de Compra) | "estoque"
-let estoqueSubTab = "contagem"; // "contagem" | "entradas" | "movimentar" | "baixa"
+let estoqueSubTab = "entradas"; // "entradas" | "movimentar" | "baixa" — Contagem virou tela própria (Inventário), 18/12/2026
 // 18/11/2026: sub-aba "Insumos de Compra" dentro de Insumos (pedido do Marcelo) — lista de marcas/embalagens
 // vinculadas ao insumo base, separada do cadastro do insumo base em si.
 let insumoCompraFilter = "";
@@ -4229,7 +4234,6 @@ function renderTabInsumoEstoque(){
   const subUnidade = (v, c) => `<b>${v.nInsumos}</b> insumo(s) com saldo<br>Últ. contagem (${rotUlt}): <b>${c.nInsumosContados ? fmtMoney(c.total) : "—"}</b>`;
 
   const subtabs = [
-    {id:"contagem",   nome:"Contagem",             ico:"clipboard-list"},
     {id:"entradas",   nome:"Entradas pendentes",   ico:"package-check", badge: pendentes.length},
     {id:"movimentar", nome:"Movimentação interna", ico:"arrow-left-right"},
     {id:"baixa",      nome:"Baixa manual",         ico:"package-minus"}
@@ -4257,11 +4261,24 @@ function renderTabInsumoEstoque(){
     estoqueSubTab = b.dataset.sub;
     renderTabInsumoEstoque();
   });
-  if(estoqueSubTab === "contagem") renderEstoqueContagem();
-  else if(estoqueSubTab === "entradas") renderEstoqueEntradasPendentes();
+  if(estoqueSubTab === "entradas") renderEstoqueEntradasPendentes();
   else if(estoqueSubTab === "movimentar") renderEstoqueMovimentar();
   else renderEstoqueBaixaManual();
   if(window.lucide) lucide.createIcons();
+}
+
+// 18/12/2026, pedido do Marcelo: Inventário sai de dentro do calendário do estoque (era a sub-aba
+// "Contagem" de Insumos > Estoque) e vira área própria do menu — mesmo motor de contagem de sempre
+// (contagemPorSemana/salvarContagemEstoque/gerarAjustesContagem), só muda onde mora na tela. Pensado
+// pra também abrir OK num login só com a área "inventario" (ver usuario_acessos/RLS) — perfil que não
+// enxerga mais nada de Estoque (Entradas, Movimentação, Baixa manual).
+function renderInventario(){
+  document.getElementById("page-title").textContent = "Inventário";
+  document.getElementById("page-desc").textContent = "";
+  document.getElementById("topbar-actions").innerHTML = "";
+  const content = getContentFresh();
+  content.innerHTML = `<div class="es-wrap"><div id="es-sub-body"></div></div>`;
+  renderEstoqueContagem();
 }
 
 function renderEstoqueContagem(){
@@ -4753,12 +4770,19 @@ function renderEstoqueEntradasPendentes(){
         <div class="es-tools" style="justify-content:flex-end;"><button class="btn small ghost" data-conferir-estoque="${id}"><i class="ico" data-lucide="clipboard-check"></i>Conferir</button></div>
       </div>`).join("")}
     </details>` : ""}
-    <div class="panel">
+    <div class="panel" style="margin-bottom:14px;">
       <div class="panel-head">
         <h3><i class="ico" data-lucide="package-check"></i>Entradas pendentes de aprovação</h3>
         <span class="pend-count" id="pend-count-legado"></span>
       </div>
       <div class="panel-body" id="pend-panel"></div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h3><i class="ico" data-lucide="history"></i>Últimas entradas</h3><span class="pend-count" id="ent-recentes-count"></span></div>
+      <div class="table-wrap es-table"><table>
+        <thead><tr><th>Data</th><th>Insumo</th><th>Unidade</th><th style="text-align:right;">Quantidade</th><th style="text-align:right;">Custo unit.</th><th>Observação</th></tr></thead>
+        <tbody id="ent-recentes-tbody"></tbody>
+      </table></div>
     </div>
   `;
   const aguardPanel = document.getElementById("aguard-panel");
@@ -4781,6 +4805,14 @@ function renderEstoqueEntradasPendentes(){
   const pendentes = entradasPendentes();
   document.getElementById("pend-count-legado").textContent = `${pendentes.length} ${pendentes.length===1?"item":"itens"}`;
   document.getElementById("pend-count-legado").className = pendentes.length ? "pend-count alerta" : "pend-count";
+  // 18/12/2026, pedido do Marcelo: mostrar a observação de cada entrada já aprovada (hoje só registrada
+  // quando a quantidade recebida diverge da pedida — ver confirmarEntradaDireta) sem precisar reabrir o pedido.
+  const entradasRecentes = [...estoqueMovimentos.entries()].filter(([,m]) => m.tipo === "entrada_pedido" && m.status === "aprovado").sort((a,b)=>(b[1].aprovado_em||b[1].criado_em||"").localeCompare(a[1].aprovado_em||a[1].criado_em||"")).slice(0,15);
+  document.getElementById("ent-recentes-count").textContent = `${entradasRecentes.length} ${entradasRecentes.length===1?"registro":"registros"}`;
+  document.getElementById("ent-recentes-tbody").innerHTML = entradasRecentes.map(([id,m]) => {
+    const ins = insumos.get(m.insumo_id);
+    return `<tr><td>${fmtDataYMD(m.data)}</td><td class="name-cell">${escapeHtml(ins?ins.nome:"—")}</td><td>${escapeHtml(nomeUnidadeCompra(m.unidade))}</td><td class="num-cell">${fmtNum(m.quantidade,3)}</td><td class="num-cell">${m.custo_unitario!=null?fmtMoney(m.custo_unitario):"—"}</td><td class="footnote" style="margin:0;">${escapeHtml(m.observacao||"—")}</td></tr>`;
+  }).join("") || `<tr><td colspan="6" class="empty-state">Nenhuma entrada aprovada ainda.</td></tr>`;
   const panel = document.getElementById("pend-panel");
   if(window.lucide) lucide.createIcons();
   if(!pendentes.length){ panel.innerHTML = `<div class="empty-state">Nenhuma entrada pendente de aprovação.</div>`; return; }
@@ -4875,10 +4907,19 @@ function renderEstoqueMovimentar(){
   });
 }
 
+// 18/12/2026, pedido do Marcelo: "Últimas baixas" precisa mostrar a observação de TODA baixa, não só
+// manual — a lista antiga só pegava tipo==="baixa_pcp", que não existe de verdade (os tipos reais são
+// baixa_pcp_requisicao/baixa_pcp_acougue/baixa_pcp_avulso/...), então a Requisição do estoque nunca
+// aparecia aqui. ROTULO_BAIXA cobre todo tipo de baixa (negativo) hoje gravado no kardex.
+const ROTULO_BAIXA = {
+  baixa_manual: "Manual", baixa_pcp_requisicao: "Requisição do estoque", baixa_pcp_acougue: "Açougue",
+  baixa_pcp_avulso: "Requisição extra", baixa_pcp_avulso_acougue: "Requisição extra (Açougue)",
+  baixa_suprimento: "Suprimento", ajuste_contagem: "Ajuste de contagem",
+};
 function renderEstoqueBaixaManual(){
   const sub = document.getElementById("es-sub-body");
   const rows = [...insumos.entries()].map(([id,d]) => ({id, ...d})).sort((a,b) => normalizeText(a.nome).localeCompare(normalizeText(b.nome)));
-  const recentes = [...estoqueMovimentos.entries()].filter(([,m]) => m.tipo === "baixa_manual" || m.tipo === "baixa_pcp").sort((a,b)=>(b[1].criado_em||"").localeCompare(a[1].criado_em||"")).slice(0,10);
+  const recentes = [...estoqueMovimentos.entries()].filter(([,m]) => m.tipo in ROTULO_BAIXA && m.tipo !== "ajuste_contagem" && m.quantidade < 0).sort((a,b)=>(b[1].criado_em||"").localeCompare(a[1].criado_em||"")).slice(0,15);
   sub.innerHTML = `
     <div class="es-split">
       <div class="panel">
@@ -4897,11 +4938,11 @@ function renderEstoqueBaixaManual(){
       <div class="panel">
         <div class="panel-head"><h3><i class="ico" data-lucide="history"></i>Últimas baixas</h3><span class="pend-count">${recentes.length} ${recentes.length===1?"registro":"registros"}</span></div>
         <div class="table-wrap es-table"><table>
-          <thead><tr><th>Data</th><th>Insumo</th><th>Unidade</th><th style="text-align:right;">Quantidade</th><th>Motivo</th></tr></thead>
+          <thead><tr><th>Data</th><th>Insumo</th><th>Unidade</th><th>Origem</th><th style="text-align:right;">Quantidade</th><th>Observação</th></tr></thead>
           <tbody>${recentes.map(([id,m]) => {
             const ins = insumos.get(m.insumo_id);
-            return `<tr><td>${fmtDataYMD(m.data)}</td><td class="name-cell">${escapeHtml(ins?ins.nome:"—")}</td><td>${escapeHtml(nomeUnidadeCompra(m.unidade))}</td><td class="num-cell">${fmtNum(Math.abs(m.quantidade),3)}</td><td class="footnote" style="margin:0;">${escapeHtml(m.observacao||"—")}</td></tr>`;
-          }).join("") || `<tr><td colspan="5" class="empty-state">Nenhuma baixa manual registrada ainda.</td></tr>`}</tbody>
+            return `<tr><td>${fmtDataYMD(m.data)}</td><td class="name-cell">${escapeHtml(ins?ins.nome:"—")}</td><td>${escapeHtml(nomeUnidadeCompra(m.unidade))}</td><td><span class="chip neutral">${escapeHtml(ROTULO_BAIXA[m.tipo]||m.tipo)}</span></td><td class="num-cell">${fmtNum(Math.abs(m.quantidade),3)}</td><td class="footnote" style="margin:0;">${escapeHtml(m.observacao||"—")}</td></tr>`;
+          }).join("") || `<tr><td colspan="6" class="empty-state">Nenhuma baixa registrada ainda.</td></tr>`}</tbody>
         </table></div>
       </div>
     </div>
@@ -16135,7 +16176,7 @@ function renderPainel(){
     painelEscopoSel = b.dataset.esc; renderPainel();
   });
   document.getElementById("pn-ir-orcamento").addEventListener("click", e => { e.preventDefault(); orcamentoMesSel = painelMesSel; orcamentoEscopoSel = painelEscopoSel; goToView("orcamento"); });
-  document.getElementById("pn-ir-estoque").addEventListener("click", e => { e.preventDefault(); insumoTabSel = "estoque"; estoqueSubTab = "contagem"; goToView("insumos"); });
+  document.getElementById("pn-ir-estoque").addEventListener("click", e => { e.preventDefault(); goToView("inventario"); });
   content.querySelectorAll(".insight-item[data-pend-idx]").forEach(el => {
     const ir = () => executarAcaoPendencia(pendencias[Number(el.dataset.pendIdx)]?.acao);
     el.addEventListener("click", ir);
