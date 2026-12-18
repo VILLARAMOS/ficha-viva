@@ -16712,7 +16712,13 @@ function pcpAplicarSubstituicoesReceitas(dia, contratoId, nomeCliente, receitas,
     // jantar; sem o serviço na chave, os dois lançamentos cairiam na mesma linha de porCliente e a coluna
     // de serviço da tela de Produção/impressão ficaria errada.
     const chave = contratoId + "|subst|" + turno;
-    const R = receitas.get(s.fichaId) || { fichaId: s.fichaId, nome: f ? f.nome : s.fichaId, grupo: pcpGrupoFicha(f), total: 0, porTurno: {almoco:0, jantar:0, ceia:0}, porCliente: new Map() };
+    // 18/12/2026: faltava porTurnoPessoas aqui (campo criado em 10/12/2026 só no outro ponto que grava no
+    // MESMO mapa `receitas`, ver pcpAcumularDia) — ficha usada numa substituição ficava sem esse campo, e se
+    // essa MESMA ficha também é item normal de outro cliente no mesmo dia, pcpAcumularDia reaproveitava este
+    // registro incompleto e quebrava (TypeError lendo .porTurnoPessoas[turno]). Não preenche valor de verdade
+    // de propósito — mesmo ponto cego já registrado logo abaixo em pcpAcumularDia (substituição não entra em
+    // "pessoas atendidas" por serviço).
+    const R = receitas.get(s.fichaId) || { fichaId: s.fichaId, nome: f ? f.nome : s.fichaId, grupo: pcpGrupoFicha(f), total: 0, porTurno: {almoco:0, jantar:0, ceia:0}, porTurnoPessoas: {almoco:0, jantar:0, ceia:0}, porCliente: new Map() };
     R.total += kg;
     R.porTurno[turno] = (R.porTurno[turno] || 0) + kg;
     const pc = R.porCliente.get(chave) || { contratoId, nome: nomeCliente, produtoId: null, servico: turno, qtd: 0, pessoas: 0, unidades: 0 };
@@ -16901,7 +16907,7 @@ async function pcpRemoverAjusteAcgGeral(id, dia, insumoId, receita){
 // somando os 3 turnos normalmente, filtro de turno é feito antes, em pcpCalcularDia.
 // `dia` só serve pra consultar pcpAjustesCache (Fase 5 — Ajustes do dia): o ajuste é sempre por
 // contrato×ficha×serviço NAQUELE dia, nunca a semana inteira.
-function pcpAcumularDia(dayDoc, numPessoas, contratoId, nomeCliente, produtoId, receitas, diretos, pessoasSubstituidas, ct, turno, dia){
+function pcpAcumularDia(dayDoc, numPessoas, contratoId, nomeCliente, produtoId, receitas, diretos, pessoasSubstituidas, ct, turno, dia, avisos){
   if(!dayDoc) return false;
   let achouAlgo = false;
   (dayDoc.itens || []).forEach(it => {
@@ -16928,6 +16934,16 @@ function pcpAcumularDia(dayDoc, numPessoas, contratoId, nomeCliente, produtoId, 
       const qtdOriginal = r.qtd;
       const qtdEf = ajuste ? Number(ajuste.valor_efetivo) : qtdOriginal;
       const R = receitas.get(r.fichaId) || { fichaId: r.fichaId, nome: f ? f.nome : (it.nome || r.fichaId), grupo: pcpGrupoFicha(f), total: 0, porTurno: {almoco:0, jantar:0, ceia:0}, porTurnoPessoas: {almoco:0, jantar:0, ceia:0}, porCliente: new Map() };
+      // 18/12/2026: blindagem — se este registro de `receitas` chegou aqui incompleto (criado em outro
+      // ponto do código que ainda não tenha porTurno/porTurnoPessoas, como era o caso de
+      // pcpAplicarSubstituicoesReceitas antes da correção de hoje), normaliza em vez de deixar
+      // `R.porTurno[turno]`/`R.porTurnoPessoas[turno]` estourar TypeError e travar a tela inteira. Avisa
+      // qual registro em vez de simplesmente ignorar — fica registrado em avisos pra alguém investigar.
+      if(!R.porTurno || !R.porTurnoPessoas){
+        if(avisos) avisos.push({ tipo: "critical", txt: `Registro de produção incompleto para a receita "${R.nome || r.fichaId}" (ficha ${r.fichaId}) neste dia — verifique se essa ficha também é usada numa substituição do dia. Corrigido automaticamente para não travar a tela, mas confira os números desta receita.` });
+        if(!R.porTurno) R.porTurno = {almoco:0, jantar:0, ceia:0};
+        if(!R.porTurnoPessoas) R.porTurnoPessoas = {almoco:0, jantar:0, ceia:0};
+      }
       R.total += qtdEf;
       R.porTurno[turno] = (R.porTurno[turno] || 0) + qtdEf;
       // 10/12/2026, pedido do Marcelo (impressão da ficha técnica no PCP): quantas pessoas estão sendo
@@ -17010,7 +17026,7 @@ function pcpProducaoUnidadeItem(almocoIdx, produtoId, contrato, contratoId, nome
   // sempre refeição/marmita/marmita especial aqui), já que a marmita também é produzida de verdade na
   // cozinha e o peso por prato por cliente (pcpPesosHtml) agora cobre os três. Café continua fora (nunca
   // está em PCP_TIPOS_PRODUCAO).
-  const achou = pcpAcumularDia(row, qtdEf, contratoId, nomeCliente, produtoId, receitas, diretos, pessoasSubstituidas, contrato, pcpTurnoDoProduto(produtoId), dia);
+  const achou = pcpAcumularDia(row, qtdEf, contratoId, nomeCliente, produtoId, receitas, diretos, pessoasSubstituidas, contrato, pcpTurnoDoProduto(produtoId), dia, avisos);
   if(!achou) avisos.push({ tipo: "warn", txt: `${nomeCliente}: o cardápio de ${cat.nome} não tem nenhum item com gramagem neste dia — nada entra na produção.` });
 }
 
@@ -23718,7 +23734,42 @@ function pcpQuantHtml(unidadeFiltro, semana, diasSel, clienteFiltro){
     })()}`;
 }
 
+// 18/12/2026: PCP > Ajustes do dia travava (tela continuava com os dados da semana/dia anterior) quando
+// algo no meio do cálculo da semana/dia selecionada lançava uma exceção (ex.: o TypeError de
+// pcpAcumularDia corrigido hoje) — como a montagem de `content.innerHTML` só acontece no final desta
+// função, uma exceção no meio aborta ANTES de substituir a tela, deixando o conteúdo (e os botões Salvar/
+// Imprimir/Marcar revisado, com os listeners ainda presos à semana/dia ANTERIOR) intocados — ninguém
+// percebe que está vendo/gravando dados errados. Agora renderPCP é só uma casca com try/catch em volta de
+// TODO o corpo de verdade (renderPCPInterno, inalterado) — qualquer exceção, desta causa ou de outra
+// futura, cai aqui: limpa a tela, mostra erro, e garante que nenhum botão da semana/dia anterior sobra.
 async function renderPCP(){
+  try {
+    await renderPCPInterno();
+  } catch(e){
+    console.error("renderPCP: falha ao calcular/renderizar a semana/dia selecionada —", e);
+    pcpRenderizarErroFatal(e);
+  }
+}
+function pcpRenderizarErroFatal(e){
+  document.getElementById("page-title").textContent = "PCP — não foi possível carregar esta semana/dia";
+  document.getElementById("page-desc").textContent = "";
+  document.getElementById("topbar-actions").innerHTML = "";
+  const content = getContentFresh();
+  content.innerHTML = `
+    <div class="panel" style="max-width:640px; margin:40px auto; text-align:center;">
+      <h3 style="color:var(--critical, #dc2626);">Não foi possível carregar os dados desta semana/dia</h3>
+      <p class="footnote" style="margin:12px 0;">
+        Algum registro de produção deste dia está incompleto ou inconsistente. Por segurança a tela foi
+        limpa — ela NÃO está mostrando dados de outra semana/dia. Salvar, Imprimir e Marcar revisado ficam
+        bloqueados aqui até isso ser corrigido.
+      </p>
+      <p class="footnote" style="margin:12px 0; font-family:monospace; font-size:12px; color:var(--text-faint);">${escapeHtml(String((e && e.message) || e))}</p>
+      <button type="button" class="btn primary" id="pcp-erro-tentar-de-novo">Tentar de novo</button>
+    </div>
+  `;
+  document.getElementById("pcp-erro-tentar-de-novo").addEventListener("click", () => { renderPCP(); });
+}
+async function renderPCPInterno(){
   document.getElementById("page-title").textContent = "PCP";
   document.getElementById("page-desc").textContent = "";
   const opcoesSemana = pcpOpcoesSemana();
