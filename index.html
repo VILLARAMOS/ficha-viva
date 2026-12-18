@@ -357,8 +357,8 @@ tbody tr:hover{background:var(--surface-alt);}
 .inv-mobile-card-head .name-cell{font-weight:600; font-size:14.5px;}
 .inv-mobile-card-body{display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;}
 .inv-mobile-card-body input{font:inherit; font-size:16px; color:var(--text); background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:9px 11px; width:110px; text-align:right;}
-.inv-mobile-bar{position:sticky; bottom:0; display:flex; align-items:center; justify-content:space-between; gap:10px; background:var(--surface); border-top:1px solid var(--border); padding:10px 2px; margin-top:4px;}
-.inv-mobile-bar .btn{height:40px;}
+.inv-mobile-bar{position:sticky; bottom:0; display:flex; align-items:center; gap:10px; background:var(--surface); border-top:1px solid var(--border); padding:10px 2px; margin-top:4px;}
+.inv-mobile-bar .btn{height:40px; flex:1 1 0;}
 
 /* ---- Ajuda (orientações/dúvidas) ---- */
 .duvida-flutuante-btn{position:fixed; bottom:24px; right:24px; width:50px; height:50px; border-radius:50%; background:var(--accent); color:#fff; border:none; box-shadow:0 4px 14px rgba(0,0,0,.25); cursor:pointer; display:flex; align-items:center; justify-content:center; z-index:500;}
@@ -4368,18 +4368,34 @@ function renderInventarioMobile(){
     </div>
     <div id="invm-lista"></div>
     <div class="inv-mobile-bar">
-      <span class="footnote" id="invm-count"></span>
-      <button class="btn primary" id="invm-gerar-ajustes"><i class="ico" data-lucide="refresh-cw"></i>Gerar ajustes</button>
+      <button class="btn" id="invm-salvar"><i class="ico" data-lucide="save"></i>Salvar</button>
+      <button class="btn primary" id="invm-gerar-ajustes"><i class="ico" data-lucide="refresh-cw"></i>Atualizar estoque</button>
     </div>
+    <div class="footnote" id="invm-count" style="text-align:center; margin-top:6px;"></div>
   `;
   document.getElementById("invm-un-tabs").addEventListener("click", e => {
     const b = e.target.closest("button[data-esun]"); if(!b) return;
     estoqueUnidadeSel = b.dataset.esun;
     renderInventarioMobile();
   });
+  // 18/12/2026, pedido do Marcelo: botão explícito pra salvar — cada campo já salva sozinho ao sair
+  // dele (igual a tela desktop), isso aqui é só a confirmação visual + pega qualquer campo que ainda
+  // esteja em foco sem ter disparado o salvamento automático. Só grava o que realmente mudou (compara
+  // com data-original) — então campos deixados em branco (ainda não contados) não são tocados, e dá
+  // pra salvar só parte da lista sem perder o que já foi salvo antes.
+  document.getElementById("invm-salvar").addEventListener("click", async () => {
+    const alterados = [...document.querySelectorAll(".invm-qtd-input")].filter(inp => inp.value.trim() !== (inp.dataset.original||""));
+    if(!alterados.length){ showAlert("Nenhuma contagem nova pra salvar."); return; }
+    for(const inp of alterados) await salvarContagemEstoque(estoqueSemanaSel, estoqueUnidadeSel, inp.dataset.id, inp.value);
+    showAlert(`${alterados.length} contagem${alterados.length===1?"":"s"} salva${alterados.length===1?"":"s"}.`);
+    renderInventarioMobile();
+  });
+  // "Atualizar estoque" (era "Gerar ajustes"): este é o único botão que muda o saldo do sistema — pega
+  // a diferença entre o que foi contado e o kardex e lança o ajuste. Só mexe no que já tem contagem
+  // salva; o que ainda não foi contado fica de fora, sem risco de zerar nada.
   document.getElementById("invm-gerar-ajustes").addEventListener("click", async () => {
     const n = await gerarAjustesContagem(estoqueSemanaSel, estoqueUnidadeSel);
-    if(n > 0) showAlert(`${n} ajuste(s) de saldo gerado(s) a partir desta contagem.`);
+    if(n > 0) showAlert(`${n} ajuste(s) de saldo gerado(s) a partir desta contagem — estoque do sistema atualizado.`);
     else if(n === 0) showAlert("Nenhuma diferença entre a contagem e o saldo calculado — nada para ajustar.");
     renderInventarioMobile();
   });
@@ -4390,22 +4406,25 @@ function renderInventarioMobile(){
     let rows = [...insumos.entries()].map(([id,d]) => ({id, ...d})).filter(r => r.ativo !== false);
     if(estoqueFilter.trim()) rows = rows.filter(r => normalizeText(r.nome||"").includes(normalizeText(estoqueFilter.trim())));
     rows.sort((a,b) => normalizeText(a.nome||"").localeCompare(normalizeText(b.nome||"")));
-    document.getElementById("invm-count").textContent = `${rows.length} insumo${rows.length===1?"":"s"}`;
+    const nContados = rows.filter(r => contagem.has(r.id)).length;
+    document.getElementById("invm-count").textContent = `${nContados} de ${rows.length} insumo${rows.length===1?"":"s"} já contado${nContados===1?"":"s"}`;
     document.getElementById("invm-lista").innerHTML = rows.map(r => {
       const row = contagem.get(r.id);
       const dias = row ? diasDesdeContagem(row.data_contagem) : null;
       const alerta = dias!==null && dias > ESTOQUE_DIAS_ALERTA;
       const saldo = saldoCalc.get(r.id) || 0;
       const saldoNegativo = saldo < -0.0005;
+      const valorAtual = row ? row.quantidade_contada : "";
       return `<div class="inv-mobile-card">
         <div class="inv-mobile-card-head">
           <span class="name-cell">${escapeHtml(r.nome)}</span>
+          ${row ? `<span class="chip ok" id="st-${r.id}"><span class="dot"></span>Salvo</span>` : `<span class="chip neutral" id="st-${r.id}">Não contado</span>`}
           ${saldoNegativo ? `<span class="chip critical" title="Saldo negativo — erro de lançamento, nunca é estoque físico real"><span class="dot"></span>erro</span>` : ""}
           ${alerta?`<span class="chip warn"><span class="dot"></span>há ${dias}d</span>`:""}
         </div>
         <div class="inv-mobile-card-body">
           <div class="footnote">Sistema: <strong>${fmtNum(saldo,3)}</strong> ${escapeHtml(r.unidade_medida||"")}</div>
-          <input type="number" min="0" step="0.001" inputmode="decimal" aria-label="Quantidade contada de ${escapeHtml(r.nome)}" class="invm-qtd-input" data-id="${r.id}" value="${row?row.quantidade_contada:""}" placeholder="Contagem">
+          <input type="number" min="0" step="0.001" inputmode="decimal" aria-label="Quantidade contada de ${escapeHtml(r.nome)}" class="invm-qtd-input" data-id="${r.id}" data-original="${valorAtual}" value="${valorAtual}" placeholder="Contagem">
         </div>
       </div>`;
     }).join("") || `<div class="empty-state">Nenhum insumo encontrado com este filtro.</div>`;
