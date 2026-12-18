@@ -3922,6 +3922,44 @@ let insumoCompraSort = {field:"nome", dir:"asc"};
 // por tabela mantém a largura do espelho em dia quando o conteúdo muda sem recriar o wrap (ex.: alternar
 // "ver detalhamento", mostrar/ocultar coluna).
 (function initTableTopMirrors(){
+  // 18/12/2026: antes, cada tabela lia a própria largura (scrollWidth/getBoundingClientRect) e já
+  // aplicava o estilo na hora, tabela por tabela — leitura e escrita intercaladas forçam o navegador
+  // a recalcular o layout a cada tabela (layout thrashing). Quando um filtro troca de uma vez só
+  // (ex.: PCP › Ajustes do dia) e dezenas de .table-wrap nascem juntas, isso trava a tela por vários
+  // segundos. Agora: ligarMirror só monta a estrutura (sem ler nada); toda leitura de largura é
+  // represada num Set e sincronizada depois, numa única leitura em lote seguida de uma única escrita
+  // em lote, dentro de um requestAnimationFrame — e os dois ResizeObserver que antes eram recriados
+  // um por tabela (2 por tabela) viram 2 únicos observadores compartilhados por todo o sistema.
+  const syncWidthPend = new Set();  // tabelas (<table>) pendentes de resync de largura
+  const syncOuterPend = new Set();  // wraps (.table-wrap) pendentes de resync de largura externa
+  const mirrorOfTable = new WeakMap(); // <table> -> {inner}
+  const mirrorOfWrap  = new WeakMap(); // .table-wrap -> {mirror}
+  let syncRaf = null;
+
+  function flushSync(){
+    syncRaf = null;
+    // fase de leitura: lê tudo primeiro (um único recálculo de layout), sem escrever nada ainda
+    const larguras = new Map();
+    syncWidthPend.forEach(table => { const m = mirrorOfTable.get(table); if(m) larguras.set(m, table.scrollWidth); });
+    const outers = new Map();
+    syncOuterPend.forEach(wrap => { const m = mirrorOfWrap.get(wrap); if(m) outers.set(m, wrap.getBoundingClientRect().width); });
+    syncWidthPend.clear();
+    syncOuterPend.clear();
+    // fase de escrita: só depois de ler tudo
+    larguras.forEach((w, m) => { m.inner.style.width = w + "px"; });
+    outers.forEach((w, m) => { m.mirror.style.width = w + "px"; });
+  }
+  function agendarSync(){
+    if(syncRaf == null) syncRaf = requestAnimationFrame(flushSync);
+  }
+
+  let roTable = null, roWrap = null;
+  if(typeof ResizeObserver !== "undefined"){
+    // compartilhados entre todas as tabelas do sistema — evita criar 2 ResizeObserver por tabela
+    roTable = new ResizeObserver(entries => { entries.forEach(e => syncWidthPend.add(e.target)); agendarSync(); });
+    roWrap  = new ResizeObserver(entries => { entries.forEach(e => syncOuterPend.add(e.target)); agendarSync(); });
+  }
+
   function ligarMirror(wrap){
     if(wrap.dataset.mirrored) return;
     const table = wrap.querySelector("table");
@@ -3934,18 +3972,20 @@ let insumoCompraSort = {field:"nome", dir:"asc"};
     mirror.appendChild(inner);
     wrap.parentNode.insertBefore(mirror, wrap);
 
-    const syncWidth = () => { inner.style.width = table.scrollWidth + "px"; };
-    const syncOuter = () => { mirror.style.width = wrap.getBoundingClientRect().width + "px"; };
-    syncWidth(); syncOuter();
+    mirrorOfTable.set(table, { inner });
+    mirrorOfWrap.set(wrap, { mirror });
 
     let syncing = false;
     mirror.addEventListener("scroll", () => { if(syncing) return; syncing = true; wrap.scrollLeft = mirror.scrollLeft; syncing = false; });
     wrap.addEventListener("scroll", () => { if(syncing) return; syncing = true; mirror.scrollLeft = wrap.scrollLeft; syncing = false; });
 
-    if(typeof ResizeObserver !== "undefined"){
-      new ResizeObserver(syncWidth).observe(table);
-      new ResizeObserver(syncOuter).observe(wrap);
-    }
+    // 1ª sincronização entra na mesma fila em lote das demais tabelas da leva atual
+    syncWidthPend.add(table);
+    syncOuterPend.add(wrap);
+    agendarSync();
+
+    if(roTable) roTable.observe(table);
+    if(roWrap) roWrap.observe(wrap);
   }
   function varrer(root){
     (root.matches && root.matches(".table-wrap") ? [root] : []).concat([...root.querySelectorAll?.(".table-wrap")||[]])
