@@ -2476,6 +2476,22 @@ async function sincronizarDescricaoConferencia(itensSalvos){
   ));
   await loadInsumosCompra();
 }
+// 18/12/2026, pedido da compradora: observação do produto que sai PRA O FORNECEDOR (ex.: validade mínima
+// exigida, forma de entrega) — diferente de descricao_conferencia, que é conferência interna na entrega.
+// Mesmo mecanismo de preenchimento progressivo do cadastro (ver sincronizarDescricaoConferencia acima).
+async function sincronizarObservacaoProduto(itensSalvos){
+  const porProduto = new Map();
+  (itensSalvos||[]).forEach(it => { if(it.insumo_compra_id && it.observacao_produto) porProduto.set(it.insumo_compra_id, it.observacao_produto); });
+  const atualizacoes = [...porProduto.entries()].filter(([cid, obs]) => {
+    const atual = insumosCompra.get(cid);
+    return atual && atual.observacao_produto !== obs;
+  });
+  if(!atualizacoes.length) return;
+  await Promise.all(atualizacoes.map(([cid, obs]) =>
+    sb.from('insumos_compra').update({ observacao_produto: obs, ...carimbo() }).eq('id', cid)
+  ));
+  await loadInsumosCompra();
+}
 function insumoBasePorNome(nome){
   const n = normalizeText((nome||"").trim());
   if(!n) return null;
@@ -3314,7 +3330,7 @@ function statusChip(st){ return `<span class="chip ${st.cls}"><span class="dot">
 function pedidoValorRecebido(p){
   return (p.itens||[]).reduce((s,it) => s + (it.quantidade_recebida != null ? it.quantidade_recebida : 0) * (it.preco_unitario||0), 0);
 }
-function novaLinhaPedido(){ return {insumo_id:null, insumo_compra_id:null, nome:"", unidade:"", fator_embalagem:null, quantidade:null, preco_unitario:null, embalagem_tipo:null, embalagem_outra:null, observacao:null, descricao_conferencia:null}; }
+function novaLinhaPedido(){ return {insumo_id:null, insumo_compra_id:null, nome:"", unidade:"", fator_embalagem:null, quantidade:null, preco_unitario:null, embalagem_tipo:null, embalagem_outra:null, observacao:null, descricao_conferencia:null, observacao_produto:null}; }
 function valorTotalItensPedido(itens){ return (itens||[]).reduce((s,l) => s + (l.quantidade||0)*(l.preco_unitario||0), 0); }
 // 10/11/2026, pedido do Marcelo: rótulo da embalagem (usado em "unidade" pra impressão/texto ao fornecedor,
 // que já existiam e liam esse campo) agora é montado a partir do tipo fixo escolhido + peso/qtd da embalagem
@@ -5037,6 +5053,9 @@ function openInsumoCompraModal(id, opts){
           <div class="field"><label for="fc-conf">Descrição para conferência (opcional)</label><input type="text" id="fc-conf" value="${escapeHtml(existing&&existing.descricao_conferencia?existing.descricao_conferencia:"")}" placeholder="Ex.: 8 sachês de 3,3kg cada">
             <details class="vi-help"><summary>${villaIconeInsumos("info")}O que informar?</summary>Para conferência por contagem, descreva a embalagem, por exemplo, caixa com 8 sachês. A descrição aparece ao lado do produto no pedido impresso.</details>
           </div>
+          <div class="field"><label for="fc-obsforn">Observação do produto — para o fornecedor (opcional)</label><input type="text" id="fc-obsforn" value="${escapeHtml(existing&&existing.observacao_produto?existing.observacao_produto:"")}" placeholder="Ex.: exigir validade mínima de 60 dias">
+            <details class="vi-help"><summary>${villaIconeInsumos("info")}O que informar?</summary>18/12/2026: nota sobre o produto que o fornecedor precisa saber (validade mínima, forma de entrega, etc.) — diferente da descrição de conferência acima, que é só pra quem recebe. Aparece no pedido, na impressão e no texto gerado para o fornecedor.</details>
+          </div>
           </section><div class="field"><label><input type="checkbox" id="fc-ativo" style="width:auto; display:inline-block; margin-right:6px;" ${!existing || existing.ativo!==false?"checked":""}> Ativo (aparece pra escolher num pedido novo)</label></div>
           ${existing ? `<div class="footnote" id="f-autor" style="margin-top:6px;">${ultimaAlteracaoTxt(existing)}</div>` : ""}
           <div class="footnote" id="err-msg" style="color:var(--critical); margin-top:10px;"></div>
@@ -5054,6 +5073,7 @@ function openInsumoCompraModal(id, opts){
     const baseNomeDigitado = document.getElementById("fc-base").value.trim();
     const ativo = document.getElementById("fc-ativo").checked;
     const descricao_conferencia = document.getElementById("fc-conf").value.trim() || null;
+    const observacao_produto = document.getElementById("fc-obsforn").value.trim() || null;
     const errEl = document.getElementById("err-msg");
     if(!nome){ errEl.textContent = "Informe um nome."; return; }
     const base = insumoBasePorNome(baseNomeDigitado);
@@ -5078,7 +5098,7 @@ function openInsumoCompraModal(id, opts){
       }
       return;
     }
-    const data = { nome, insumo_base_id: base.id, ativo, descricao_conferencia };
+    const data = { nome, insumo_base_id: base.id, ativo, descricao_conferencia, observacao_produto };
     Object.assign(data, carimbo());
     errEl.textContent = "Salvando…";
     try{
@@ -13536,7 +13556,8 @@ function linhaDePedidoAnterior(it){
     embalagem_tipo: it.embalagem_tipo||null, embalagem_outra: it.embalagem_outra||null,
     // 15/12/2026: puxa o valor mais atual do cadastro (não o snapshot antigo do pedido duplicado) — o cadastro
     // pode ter sido corrigido/preenchido depois daquele pedido.
-    descricao_conferencia: (it.insumo_compra_id && insumosCompra.get(it.insumo_compra_id) && insumosCompra.get(it.insumo_compra_id).descricao_conferencia) || it.descricao_conferencia || null };
+    descricao_conferencia: (it.insumo_compra_id && insumosCompra.get(it.insumo_compra_id) && insumosCompra.get(it.insumo_compra_id).descricao_conferencia) || it.descricao_conferencia || null,
+    observacao_produto: (it.insumo_compra_id && insumosCompra.get(it.insumo_compra_id) && insumosCompra.get(it.insumo_compra_id).observacao_produto) || it.observacao_produto || null };
 }
 function destinoOpcoes(){
   const ativos = [...contratos.entries()].filter(([,c]) => c.ativo);
@@ -13717,7 +13738,11 @@ function textoPedidoFornecedor(p){
     ...p.itens.map(l => {
       const base = `- ${l.nome} — ${fmtNum(l.quantidade,3)} ${l.unidade||""}`.trim();
       const valorItem = (l.quantidade||0) * (l.preco_unitario||0);
-      return l.preco_unitario ? `${base} — ${fmtMoney(l.preco_unitario)} cada = ${fmtMoney(valorItem)}` : base;
+      const linha = l.preco_unitario ? `${base} — ${fmtMoney(l.preco_unitario)} cada = ${fmtMoney(valorItem)}` : base;
+      // 18/12/2026, pedido da compradora: observação do produto (ex.: validade mínima exigida) precisa
+      // chegar ao fornecedor — este texto é o canal que de fato vai pra ele (WhatsApp), diferente da
+      // impressão interna, por isso entra aqui também.
+      return l.observacao_produto ? `${linha} (obs.: ${l.observacao_produto})` : linha;
     }),
     "",
     `Valor total do pedido: ${fmtMoney(valorTotalItensPedido(p.itens))}`,
@@ -13771,7 +13796,7 @@ function imprimirPedidoObjeto(p){
   if(!w){ showAlert("O navegador bloqueou a janela de impressão. Permita pop-ups para imprimir."); return; }
   const f = p.fornecedor_id ? fornecedores.get(p.fornecedor_id) : (fornecedorPorNome(p.fornecedor)||null);
   const itensHtml = (p.itens||[]).map(it => `<tr>
-      <td>${escapeHtml(it.nome)}${it.descricao_conferencia ? `<br><small style="color:#555;">Conferir: ${escapeHtml(it.descricao_conferencia)}</small>` : ""}</td>
+      <td>${escapeHtml(it.nome)}${it.descricao_conferencia ? `<br><small style="color:#555;">Conferir: ${escapeHtml(it.descricao_conferencia)}</small>` : ""}${it.observacao_produto ? `<br><small style="color:#555;">Obs. fornecedor: ${escapeHtml(it.observacao_produto)}</small>` : ""}</td>
       <td class="num">${fmtNum(it.quantidade,3)}</td>
       <td>${escapeHtml(it.unidade||"")}</td>
       <td class="num">&nbsp;</td>
@@ -14075,6 +14100,7 @@ async function openPedidoModal(id, opts){
           <div class="field"><label>Peso/qtd. na embalagem</label><div style="display:flex; gap:6px; align-items:center;"><input type="number" step="0.0001" min="0.0001" class="pd-fator" style="flex:1;" value="${l.fator_embalagem!=null?numStr(l.fator_embalagem):""}" title="Quanto vem dentro de 1 embalagem, na unidade de medida do insumo"><span class="footnote" style="white-space:nowrap;">${escapeHtml(baseLabel)}</span></div>${pesosHist.length > 1 ? `<div class="footnote" style="color:var(--critical); margin-top:2px;">⚠ Esse produto já veio com pesos diferentes: ${pesosHist.map(f=>numStr(f)).join(", ")} ${escapeHtml(baseLabel)} — confira a caixa/fardo antes de lançar.</div>` : ""}</div>
           <div class="field"><label>Unidade de medida</label><div class="val small" style="padding:9px 0;" title="Vem do cadastro do insumo em Insumos">${escapeHtml(baseLabel)}</div></div>
           ${l.insumo_id ? `<div class="field" style="grid-column:span 2;"><label>Descrição para conferência (opcional)</label><input type="text" class="pd-descconf" value="${escapeHtml(l.descricao_conferencia||"")}" placeholder="ex.: 8 sachês de 3,3kg cada"><div class="footnote" style="margin-top:2px;">15/12/2026: se esse produto varia de peso/composição, descreva aqui o que conferir na entrega. Ao salvar o pedido, isso atualiza o cadastro do produto sozinho — não precisa cadastrar os 700+ produtos de uma vez, só vai preenchendo conforme lança.</div></div>` : ""}
+          ${l.insumo_id ? `<div class="field" style="grid-column:span 2;"><label>Observação do produto — para o fornecedor (opcional)</label><input type="text" class="pd-obsforn" value="${escapeHtml(l.observacao_produto||"")}" placeholder="ex.: exigir validade mínima de 60 dias"><div class="footnote" style="margin-top:2px;">18/12/2026: nota sobre o produto que o fornecedor precisa saber — sai no pedido, na impressão e no texto gerado pra ele. Diferente da descrição de conferência acima, que é só uso interno. Também atualiza o cadastro do produto sozinho.</div></div>` : ""}
         </div>
         <div class="footnote" style="font-weight:600; margin-bottom:4px; opacity:.7;">Quanto pagou</div>
         <div class="field-row" style="margin-bottom:0;">
@@ -14167,7 +14193,8 @@ async function openPedidoModal(id, opts){
           // (insumos_compra) — só troca quando o produto realmente muda, pra não apagar uma edição feita
           // nesta mesma linha (ver handler do campo logo abaixo, que grava direto no cadastro ao salvar).
           if(trocouProduto) l.descricao_conferencia = compra.descricao_conferencia || null;
-        } else { l.insumo_id = null; l.insumo_compra_id = null; l.unidade = ""; l.fator_embalagem = null; l.embalagem_tipo = null; l.embalagem_outra = null; l.descricao_conferencia = null; }
+          if(trocouProduto) l.observacao_produto = compra.observacao_produto || null;
+        } else { l.insumo_id = null; l.insumo_compra_id = null; l.unidade = ""; l.fator_embalagem = null; l.embalagem_tipo = null; l.embalagem_outra = null; l.descricao_conferencia = null; l.observacao_produto = null; }
         renderLines(); refreshTotal();
       });
       row.querySelector(".pd-qtd").addEventListener("input", e => { l.quantidade = e.target.value===""?null:parseFloat(e.target.value); refreshValor(); refreshTotal(); });
@@ -14182,6 +14209,9 @@ async function openPedidoModal(id, opts){
       });
       if(row.querySelector(".pd-descconf")) row.querySelector(".pd-descconf").addEventListener("input", e => {
         l.descricao_conferencia = e.target.value;
+      });
+      if(row.querySelector(".pd-obsforn")) row.querySelector(".pd-obsforn").addEventListener("input", e => {
+        l.observacao_produto = e.target.value;
       });
       fatorEl.addEventListener("input", e => {
         l.fator_embalagem = e.target.value===""?null:parseFloat(e.target.value);
@@ -14339,7 +14369,10 @@ async function openPedidoModal(id, opts){
         // 700+ produtos de uma vez) — grava o snapshot aqui E atualiza insumos_compra depois de salvar (ver
         // sincronizarDescricaoConferencia abaixo), pra já valer da próxima vez sem precisar abrir o cadastro.
         descricao_conferencia: (l.descricao_conferencia||"").trim() || null,
-        ...(existing ? (() => { const orig=(existing.itens||[]).find(o=> l.insumo_compra_id ? o.insumo_compra_id===l.insumo_compra_id : o.insumo_id===l.insumo_id); return orig && orig.quantidade_recebida!=null ? {quantidade_recebida:orig.quantidade_recebida} : {}; })() : {}) })),
+        // 18/12/2026, pedido da compradora: mesmo mecanismo acima, mas pra observação que sai pro FORNECEDOR
+        // (ver sincronizarObservacaoProduto abaixo).
+        observacao_produto: (l.observacao_produto||"").trim() || null,
+        ...(existing ?(() => { const orig=(existing.itens||[]).find(o=> l.insumo_compra_id ? o.insumo_compra_id===l.insumo_compra_id : o.insumo_id===l.insumo_id); return orig && orig.quantidade_recebida!=null ? {quantidade_recebida:orig.quantidade_recebida} : {}; })() : {}) })),
       valor_total: valorTotalItensPedido(itensValidos),
       observacoes: document.getElementById("pd-obs").value.trim() || null,
       ...carimbo(),
@@ -14367,6 +14400,7 @@ async function openPedidoModal(id, opts){
       pedidoModalAC.abort();
       try{ localStorage.removeItem(autosaveKey); }catch(e){}
       await sincronizarDescricaoConferencia(payload.itens);
+      await sincronizarObservacaoProduto(payload.itens);
       await loadPedidos();
       if(atualizarCustos && itensCusto.length) await atualizarCustosInsumosDoPedido(itensCusto, data_pedido);
       renderCompras();
