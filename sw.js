@@ -1,5 +1,5 @@
 // Alterar a versão a cada publicação, inclusive quando mudar só o HTML.
-const release = '2.0.1-beta.1';
+const release = '2.0.1-beta.2';
 self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
 self.addEventListener('message', event => {

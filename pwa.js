@@ -1,5 +1,5 @@
 (() => {
-  const release = '2.0.1-beta.1';
+  const release = '2.0.1-beta.2';
   let promptEvent;
   const standalone = () => navigator.standalone || matchMedia('(display-mode: standalone)').matches;
   function buttons() {
