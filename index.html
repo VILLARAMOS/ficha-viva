@@ -1438,12 +1438,31 @@ async function renderSuprimento(){
 // "estoque local" (reaproveita o MESMO motor/estado da aba Pedido/separação: suprimentoDestinoSel,
 // suprimentoListaSel, suprimentoSemanaSel, salvarItemSuprimentoPedido). Sem mínimos/ajuste/pedido
 // final/sugerido/subtotal em tela — só o insumo e o campo que o colaborador de fato preenche.
-// Semana sempre a atual (sem seletor manual, igual ao Inventário mobile). Se a caixa (seq) da
-// semana já estiver separada/entregue, abre a próxima automaticamente (pedido extra), confirmado
+// 19/12/2026 (revisto no mesmo dia, pedido do Marcelo): no lugar de travar sempre em "hoje", a pessoa
+// escolhe a data da contagem — o sistema acha a semana daquela data (mesma lógica de Cardápio/
+// Desperdício) e abre/navega pra semana correspondente. A contagem continua sendo 1 por semana por
+// trás (não existe "dia" no banco de Suprimento) — a data só decide QUAL semana abrir. Se a caixa (seq)
+// da semana já estiver separada/entregue, abre a próxima automaticamente (pedido extra), confirmado
 // pelo Marcelo via AskUserQuestion em 19/12/2026 — sem perguntar, sem botão.
 async function renderSuprimentoMobile(){
   if(!suprimentoDestinos().some(d => suprimentoDestinoChave(d.tipo,d.id)===suprimentoDestinoSel)) suprimentoDestinoSel = "matriz|";
-  suprimentoSemanaSel = (semanaDiaDaData(hojeYMD())||{}).semana || 1;
+  if(!suprimentoMobileDataSel) suprimentoMobileDataSel = hojeYMD();
+  const sd = semanaDiaDaData(suprimentoMobileDataSel);
+  if(!sd){
+    const content0 = getContentFresh();
+    content0.innerHTML = `<div class="es-wrap"><div id="supm-body"></div></div>`;
+    document.getElementById("supm-body").innerHTML = `
+      <div class="inv-mobile-top">
+        <label class="v12-date">${villaIconeInsumos("map-pin")}Destino ${suprimentoDestinoSelectHtml("supm-destino")}</label>
+        <label class="v12-date" style="margin-top:10px;">${villaIconeInsumos("calendar-days")}Dia da contagem <input type="date" id="supm-data" value="${suprimentoMobileDataSel}"></label>
+      </div>
+      <div class="empty-state">Data antes do início do calendário do sistema (31/08/2026) — escolha outra data.</div>
+    `;
+    document.getElementById("supm-destino").addEventListener("change", e => { suprimentoDestinoSel = e.target.value; renderSuprimentoMobile(); });
+    document.getElementById("supm-data").addEventListener("change", e => { suprimentoMobileDataSel = e.target.value; renderSuprimentoMobile(); });
+    return;
+  }
+  suprimentoSemanaSel = sd.semana;
   const destino = suprimentoDestinoAtual();
   const minimosMapa = suprimentoMinimoPorDestino(destino.tipo, destino.id);
   const seqs = suprimentoSeqsDestinoSemana(destino.tipo, destino.id, suprimentoSemanaSel);
@@ -1461,6 +1480,7 @@ async function renderSuprimentoMobile(){
     <div class="inv-mobile-scroll">
       <div class="inv-mobile-top">
         <label class="v12-date">${villaIconeInsumos("map-pin")}Destino ${suprimentoDestinoSelectHtml("supm-destino")}</label>
+        <label class="v12-date" style="margin-top:10px;">${villaIconeInsumos("calendar-days")}Dia da contagem <input type="date" id="supm-data" value="${suprimentoMobileDataSel}"></label>
         <div style="margin:10px 0 8px;">${suprimentoListaToggleHtml("supm-lista")}</div>
         <div class="footnote" style="margin:0 0 10px;">Semana: ${escapeHtml(rotuloSemana(suprimentoSemanaSel))} (${intervaloSemana(suprimentoSemanaSel)})${seqAlvo>0?` · <strong>pedido extra</strong> (o pedido normal desta semana já foi separado/entregue)`:""}</div>
         <div class="search-bar" style="margin-bottom:10px;">
@@ -1475,6 +1495,7 @@ async function renderSuprimentoMobile(){
     </div>
   `;
   document.getElementById("supm-destino").addEventListener("change", e => { suprimentoDestinoSel = e.target.value; renderSuprimentoMobile(); });
+  document.getElementById("supm-data").addEventListener("change", e => { suprimentoMobileDataSel = e.target.value; renderSuprimentoMobile(); });
   document.getElementById("supm-lista").addEventListener("click", e => {
     const b = e.target.closest("button[data-lista]"); if(!b) return;
     suprimentoListaSel = b.dataset.lista; renderSuprimentoMobile();
@@ -12829,6 +12850,7 @@ let suprimentoSemanaSel = null; // nº da semana (mesma contagem de Cardápio/Co
 let suprimentoFilter = "";
 let suprimentoListaSel = "limpeza_temperos"; // "limpeza_temperos" | "cafe_suco" — qual das 2 listas está em tela
 let suprimentoMesSel = null; // YYYY-MM-01, pro painel de orçamento
+let suprimentoMobileDataSel = null; // YYYY-MM-DD — 19/12/2026: data livre na contagem mobile, em vez de travar sempre em "hoje"
 // 25/11/2026, mesmo padrão do café/padaria: caixa extra aberta na tela (destino|semana|seq) mas ainda
 // sem nenhuma linha salva no banco — só em memória, some ao recarregar a página.
 let suprimentoExtrasAbertos = new Set(); // "destino_tipo|destino_id__semana__seq"
