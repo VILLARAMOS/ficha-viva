@@ -766,6 +766,10 @@ async function renderDesperdicio(){
   document.getElementById("page-title").textContent = "Desperdício";
   document.getElementById("page-desc").textContent = "Produção e retornos de clientes";
   document.getElementById("topbar-actions").innerHTML = "";
+  // 19/12/2026, pedido do Marcelo: em celular (login de campo) mostra só o lançamento simplificado —
+  // seleciona cliente/local, depois o dia, aparece o cardápio com o peso pra informar e um botão
+  // Salvar. Sem Painel, sem os dois blocos lado a lado do desktop.
+  if(villaMobile.matches){ await renderDesperdicioMobile(); if(window.lucide) lucide.createIcons(); return; }
   const subtabs = [
     {id:"registro", nome:"Lançamentos", ico:"scale"},
     {id:"painel", nome:"Painel", ico:"bar-chart-3"},
@@ -833,6 +837,147 @@ async function desperdicioSalvarRegistro(semana, dia, params){
   if(error){ showAlert("Erro ao salvar desperdício: " + error.message); return; }
   desperdicioRegistrosCache.set(chaveOrigem + "|" + params.fichaId, data);
   return data;
+}
+
+// 19/12/2026, pedido do Marcelo: tela mobile do login de campo — um seletor único de "cliente/local"
+// junta as duas entradas (Cozinha Matriz = produção; cada cliente ativo = retorno do cliente), já que
+// Filial não precisa de entrada própria aqui (é o mesmo cliente CNS, confirmado por ele). Reaproveita
+// 100% do motor do desktop (desperdicioSalvarRegistro, pcpCalcularDia, pcpConferenciaLinhas).
+let desperdicioMobileOrigemSel = null; // "producao:matriz" ou "cliente:<contratoId>"
+let desperdicioMobileDataSel = null;   // YYYY-MM-DD
+function desperdicioMobileOrigens(){
+  const lista = [{ chave: "producao:matriz", nome: "Cozinha Matriz (Produção)" }];
+  [...contratos.entries()].filter(([,c]) => c.ativo).forEach(([id,c]) => {
+    lista.push({ chave: "cliente:" + id, nome: (c.nome_cliente || "").trim() || "(sem nome)" });
+  });
+  lista.sort((a,b) => {
+    if(a.chave === "producao:matriz") return -1;
+    if(b.chave === "producao:matriz") return 1;
+    return normalizeText(a.nome).localeCompare(normalizeText(b.nome));
+  });
+  return lista;
+}
+async function renderDesperdicioMobile(){
+  if(!desperdicioMobileDataSel) desperdicioMobileDataSel = hojeYMD();
+  const origens = desperdicioMobileOrigens();
+  if(desperdicioMobileOrigemSel && !origens.some(o => o.chave === desperdicioMobileOrigemSel)) desperdicioMobileOrigemSel = null;
+
+  const content = getContentFresh();
+  content.innerHTML = `<div class="es-wrap"><div id="despm-body"></div></div>`;
+  const sub = document.getElementById("despm-body");
+
+  const montarTopo = () => `
+    <div class="inv-mobile-top">
+      <label class="v12-date">${villaIconeInsumos("map-pin")}Cliente / local <select id="despm-origem">
+        <option value="">Selecione…</option>
+        ${origens.map(o => `<option value="${o.chave}" ${desperdicioMobileOrigemSel===o.chave?"selected":""}>${escapeHtml(o.nome)}</option>`).join("")}
+      </select></label>
+      ${desperdicioMobileOrigemSel ? `<label class="v12-date" style="margin-top:10px;">${villaIconeInsumos("calendar-days")}Dia <input type="date" id="despm-data" value="${desperdicioMobileDataSel}"></label>` : ""}
+    </div>
+  `;
+
+  if(!desperdicioMobileOrigemSel){
+    sub.innerHTML = montarTopo() + `<div class="empty-state">Selecione o cliente ou "Cozinha Matriz" pra lançar o desperdício.</div>`;
+    document.getElementById("despm-origem").addEventListener("change", e => { desperdicioMobileOrigemSel = e.target.value || null; renderDesperdicioMobile(); });
+    return;
+  }
+
+  const sd = semanaDiaDaData(desperdicioMobileDataSel);
+  if(!sd){
+    sub.innerHTML = montarTopo() + `<div class="empty-state">Data antes do início do calendário do sistema (31/08/2026) — escolha outra data.</div>`;
+    document.getElementById("despm-origem").addEventListener("change", e => { desperdicioMobileOrigemSel = e.target.value || null; renderDesperdicioMobile(); });
+    document.getElementById("despm-data").addEventListener("change", e => { desperdicioMobileDataSel = e.target.value; renderDesperdicioMobile(); });
+    return;
+  }
+  const { semana, dia } = sd;
+  await desperdicioCarregarRegistros(semana, dia);
+
+  const ehProducao = desperdicioMobileOrigemSel === "producao:matriz";
+  const contratoId = ehProducao ? null : desperdicioMobileOrigemSel.slice("cliente:".length);
+  let itens = []; // {fichaId, nome, refKg (previsto ou enviado), custoKg, salvo}
+  if(ehProducao){
+    const resU = pcpCalcularDia(semana, dia, "matriz", null, null);
+    itens = resU.receitas.filter(r => r.fichaId && r.total > 0).map(it => ({
+      fichaId: it.fichaId, nome: it.nome, refKg: it.total,
+      custoKg: custoFichaOuInsumo({ ficha_id: it.fichaId }) || 0,
+      salvo: desperdicioRegistrosCache.get("producao:matriz|" + it.fichaId) || null,
+    }));
+  } else {
+    const res = pcpCalcularDia(semana, dia, null, null, null);
+    const linhas = pcpConferenciaLinhas(res, dia);
+    const grupo = linhas.find(l => String(l.cliente.id) === String(contratoId));
+    itens = grupo ? grupo.itens.filter(it => it.fichaId).map(it => {
+      const refKg = it.qtdEnviada != null ? it.qtdEnviada : it.qtdPrevista;
+      return {
+        fichaId: it.fichaId, nome: it.nome, refKg,
+        custoKg: custoFichaOuInsumo({ ficha_id: it.fichaId }) || 0,
+        salvo: desperdicioRegistrosCache.get(contratoId + "|" + it.fichaId) || null,
+      };
+    }) : [];
+  }
+
+  const resumo = itens.reduce((acc, it) => {
+    if(it.salvo && it.salvo.peso_retorno_kg != null){
+      acc.kg += Number(it.salvo.peso_retorno_kg);
+      acc.rs += Number(it.salvo.peso_retorno_kg) * it.custoKg;
+    }
+    return acc;
+  }, { kg: 0, rs: 0 });
+
+  sub.innerHTML = montarTopo() + `
+    <div class="inv-mobile-scroll">
+      <div id="despm-lista">${!itens.length
+        ? `<div class="empty-state">Nenhum prato encontrado no cardápio desse dia pra ${ehProducao?"a Cozinha Matriz":"esse cliente"}.</div>`
+        : itens.map(it => `<div class="inv-mobile-card">
+            <div class="inv-mobile-card-head">
+              <span class="name-cell">${escapeHtml(it.nome)}</span>
+              ${it.salvo && it.salvo.peso_retorno_kg!=null ? `<span class="chip ok"><span class="dot"></span>Salvo</span>` : `<span class="chip neutral">Não lançado</span>`}
+            </div>
+            <div class="inv-mobile-card-body" data-ficha="${it.fichaId}" data-custo="${it.custoKg}">
+              <div class="footnote">${ehProducao?"Kg previsto":"Peso enviado"}: <strong>${it.refKg!=null?fmtNum(it.refKg,3):"—"}</strong> kg</div>
+              ${ehProducao ? `
+                <input type="number" min="0" step="0.001" inputmode="decimal" aria-label="Kg produzido de ${escapeHtml(it.nome)}" class="despm-prod-produzido" value="${it.salvo && it.salvo.peso_produzido_kg!=null ? it.salvo.peso_produzido_kg : (it.refKg!=null?it.refKg:"")}" placeholder="Kg produzido">
+                <input type="number" min="0" step="0.001" inputmode="decimal" aria-label="Kg descartado de ${escapeHtml(it.nome)}" class="despm-prod-descartado" value="${it.salvo && it.salvo.peso_retorno_kg!=null ? it.salvo.peso_retorno_kg : ""}" placeholder="Kg descartado" style="margin-top:6px;">
+              ` : `
+                <input type="number" min="0" step="0.001" inputmode="decimal" aria-label="Peso de retorno de ${escapeHtml(it.nome)}" class="despm-cliente-retorno" value="${it.salvo && it.salvo.peso_retorno_kg!=null ? it.salvo.peso_retorno_kg : ""}" placeholder="Peso retorno (kg)">
+                <input type="text" aria-label="Cuba de ${escapeHtml(it.nome)}" class="despm-cliente-cuba" value="${it.salvo && it.salvo.cuba_nome ? escapeHtml(it.salvo.cuba_nome) : ""}" placeholder="Cuba (ex.: G, P…)" style="margin-top:6px;">
+              `}
+            </div>
+          </div>`).join("")}</div>
+      ${itens.length ? `<div class="footnote" id="despm-resumo" style="text-align:center; margin-top:6px;">Total descartado: <strong>${fmtNum(resumo.kg,3)} kg</strong> · <strong>${fmtMoney(resumo.rs)}</strong></div>` : ""}
+    </div>
+    ${itens.length ? `<div class="inv-mobile-bar">
+      <button class="btn primary" id="despm-salvar" style="flex:1 1 100%;"><i class="ico" data-lucide="save"></i>Salvar</button>
+    </div>` : ""}
+  `;
+  document.getElementById("despm-origem").addEventListener("change", e => { desperdicioMobileOrigemSel = e.target.value || null; renderDesperdicioMobile(); });
+  document.getElementById("despm-data").addEventListener("change", e => { desperdicioMobileDataSel = e.target.value; renderDesperdicioMobile(); });
+
+  const btnSalvar = document.getElementById("despm-salvar");
+  if(btnSalvar) btnSalvar.addEventListener("click", async () => {
+    btnSalvar.disabled = true;
+    let nSalvos = 0, kgSalvo = 0, rsSalvo = 0;
+    for(const card of document.querySelectorAll("#despm-lista .inv-mobile-card-body")){
+      const fichaId = card.dataset.ficha, custoKg = Number(card.dataset.custo) || 0;
+      if(ehProducao){
+        const produzidoInp = card.querySelector(".despm-prod-produzido");
+        const descartadoInp = card.querySelector(".despm-prod-descartado");
+        if(descartadoInp.value === "") continue;
+        await desperdicioSalvarRegistro(semana, dia, { tipo: "producao", unidade: "matriz", fichaId, pesoRetornoKg: descartadoInp.value, pesoProduzidoKg: produzidoInp.value });
+        nSalvos++; kgSalvo += Number(descartadoInp.value); rsSalvo += Number(descartadoInp.value) * custoKg;
+      } else {
+        const retornoInp = card.querySelector(".despm-cliente-retorno");
+        const cubaInp = card.querySelector(".despm-cliente-cuba");
+        if(retornoInp.value === "") continue;
+        const refKgAttr = itens.find(it => String(it.fichaId) === fichaId);
+        await desperdicioSalvarRegistro(semana, dia, { tipo: "cliente", contratoId, fichaId, pesoRetornoKg: retornoInp.value, cubaNome: cubaInp.value, pesoEnviadoKg: refKgAttr ? refKgAttr.refKg : null });
+        nSalvos++; kgSalvo += Number(retornoInp.value); rsSalvo += Number(retornoInp.value) * custoKg;
+      }
+    }
+    if(!nSalvos){ showAlert("Preencha pelo menos um prato antes de salvar."); btnSalvar.disabled = false; return; }
+    showAlert(`Salvo — ${fmtNum(kgSalvo,3)} kg · ${fmtMoney(rsSalvo)}.`);
+    renderDesperdicioMobile();
+  });
 }
 
 async function renderDesperdicioRegistroTab(){
