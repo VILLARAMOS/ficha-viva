@@ -1464,6 +1464,23 @@ async function renderSuprimentoMobile(){
   }
   suprimentoSemanaSel = sd.semana;
   const destino = suprimentoDestinoAtual();
+
+  // 19/12/2026: as duas telas (contagem normal / solicitação extra avulsa) dividem o mesmo topo
+  // (destino + data), só o corpo abaixo muda — ver suprimentoMobileModo.
+  const topoComum = `
+    <label class="v12-date">${villaIconeInsumos("map-pin")}Destino ${suprimentoDestinoSelectHtml("supm-destino")}</label>
+    <label class="v12-date" style="margin-top:10px;">${villaIconeInsumos("calendar-days")}Dia da contagem <input type="date" id="supm-data" value="${suprimentoMobileDataSel}"></label>
+    <div class="seg-toggle v12-tabs v14-list" id="supm-modo" style="margin-top:10px;">
+      <button type="button" data-modo="contagem" class="${suprimentoMobileModo==="contagem"?"active":""}" aria-pressed="${suprimentoMobileModo==="contagem"}">${villaIconeInsumos(suprimentoMobileModo==="contagem"?"check":"clipboard-list")}Contagem</button>
+      <button type="button" data-modo="extra" class="${suprimentoMobileModo==="extra"?"active":""}" aria-pressed="${suprimentoMobileModo==="extra"}">${villaIconeInsumos(suprimentoMobileModo==="extra"?"check":"zap")}Solicitação extra</button>
+    </div>
+  `;
+
+  if(suprimentoMobileModo === "extra"){
+    renderSuprimentoMobileExtra(destino, topoComum);
+    return;
+  }
+
   const minimosMapa = suprimentoMinimoPorDestino(destino.tipo, destino.id);
   const seqs = suprimentoSeqsDestinoSemana(destino.tipo, destino.id, suprimentoSemanaSel);
   const seqAtual = seqs[seqs.length-1];
@@ -1479,8 +1496,7 @@ async function renderSuprimentoMobile(){
   sub.innerHTML = `
     <div class="inv-mobile-scroll">
       <div class="inv-mobile-top">
-        <label class="v12-date">${villaIconeInsumos("map-pin")}Destino ${suprimentoDestinoSelectHtml("supm-destino")}</label>
-        <label class="v12-date" style="margin-top:10px;">${villaIconeInsumos("calendar-days")}Dia da contagem <input type="date" id="supm-data" value="${suprimentoMobileDataSel}"></label>
+        ${topoComum}
         <div style="margin:10px 0 8px;">${suprimentoListaToggleHtml("supm-lista")}</div>
         <div class="footnote" style="margin:0 0 10px;">Semana: ${escapeHtml(rotuloSemana(suprimentoSemanaSel))} (${intervaloSemana(suprimentoSemanaSel)})${seqAlvo>0?` · <strong>pedido extra</strong> (o pedido normal desta semana já foi separado/entregue)`:""}</div>
         <div class="search-bar" style="margin-bottom:10px;">
@@ -1496,6 +1512,10 @@ async function renderSuprimentoMobile(){
   `;
   document.getElementById("supm-destino").addEventListener("change", e => { suprimentoDestinoSel = e.target.value; renderSuprimentoMobile(); });
   document.getElementById("supm-data").addEventListener("change", e => { suprimentoMobileDataSel = e.target.value; renderSuprimentoMobile(); });
+  document.getElementById("supm-modo").addEventListener("click", e => {
+    const b = e.target.closest("button[data-modo]"); if(!b) return;
+    suprimentoMobileModo = b.dataset.modo; renderSuprimentoMobile();
+  });
   document.getElementById("supm-lista").addEventListener("click", e => {
     const b = e.target.closest("button[data-lista]"); if(!b) return;
     suprimentoListaSel = b.dataset.lista; renderSuprimentoMobile();
@@ -1543,6 +1563,101 @@ async function renderSuprimentoMobile(){
       await salvarItemSuprimentoPedido(destino.tipo, destino.id, suprimentoSemanaSel, inp.dataset.id, inp.value, 0, null, seqAlvo);
     }
     showAlert(`Contagem salva — ${inputs.length} insumo${inputs.length===1?"":"s"}.${seqAlvo>0?" Pedido extra aberto automaticamente (o pedido normal desta semana já estava fechado).":""}`);
+    renderSuprimentoMobile();
+  });
+}
+
+// 19/12/2026, pedido do Marcelo: colaborador em campo pede um item fora da contagem semanal (ex. acabou
+// o detergente no meio da semana) e isso já precisa cair na conta de consumo da unidade. Não é a
+// recontagem da semana inteira (isso já existe, é o "+ Pedido extra" do desktop/contagem) — é 1 ou
+// poucos itens, rápido, de qualquer insumo cadastrado no sistema (não só os com mínimo pra este
+// destino). Cai como uma caixa extra (seq>0) já com o chip "Pedido extra" de sempre, marcada nas
+// observações como solicitação avulsa — mas ainda em rascunho: quem separa confere e fecha, a baixa real
+// de estoque só acontece nesse fechamento (ver fecharSuprimentoPedido), igual a qualquer outro pedido.
+function renderSuprimentoMobileExtra(destino, topoComum){
+  const content = getContentFresh();
+  content.innerHTML = `<div class="es-wrap"><div id="supm-body"></div></div>`;
+  const sub = document.getElementById("supm-body");
+  const insumosAtivos = [...insumos.entries()].filter(([,ins]) => ins.ativo !== false).sort((a,b) => normalizeText(a[1].nome).localeCompare(normalizeText(b[1].nome)));
+  sub.innerHTML = `
+    <div class="inv-mobile-scroll">
+      <div class="inv-mobile-top">
+        ${topoComum}
+        <div class="footnote" style="margin:10px 0;">Semana: ${escapeHtml(rotuloSemana(suprimentoSemanaSel))} (${intervaloSemana(suprimentoSemanaSel)}) · destino <strong>${escapeHtml(destino.nome)}</strong></div>
+        <div class="field">
+          <label for="supm-extra-insumo">Insumo</label>
+          <input type="text" id="supm-extra-insumo" list="supm-extra-dl" autocomplete="off" placeholder="Buscar qualquer insumo…">
+          <datalist id="supm-extra-dl">${insumosAtivos.map(([id,ins]) => `<option value="${escapeHtml(ins.nome)}" data-id="${id}"></option>`).join("")}</datalist>
+        </div>
+        <div class="field" style="margin-top:10px;">
+          <label for="supm-extra-qtd">Quantidade</label>
+          <input type="number" min="0" step="0.001" inputmode="decimal" id="supm-extra-qtd" placeholder="0">
+        </div>
+        <button type="button" class="btn secondary" id="supm-extra-add" style="margin-top:12px; width:100%;"><i class="ico" data-lucide="plus"></i>Adicionar à solicitação</button>
+      </div>
+      <div class="footnote" style="margin:14px 0 6px;"><strong>Nesta solicitação:</strong></div>
+      <div id="supm-extra-stage"></div>
+    </div>
+    <div class="inv-mobile-bar">
+      <button class="btn primary" id="supm-extra-enviar" style="flex:1 1 100%;"><i class="ico" data-lucide="send"></i>Enviar solicitação</button>
+    </div>
+  `;
+  document.getElementById("supm-destino").addEventListener("change", e => { suprimentoDestinoSel = e.target.value; renderSuprimentoMobile(); });
+  document.getElementById("supm-data").addEventListener("change", e => { suprimentoMobileDataSel = e.target.value; renderSuprimentoMobile(); });
+  document.getElementById("supm-modo").addEventListener("click", e => {
+    const b = e.target.closest("button[data-modo]"); if(!b) return;
+    suprimentoMobileModo = b.dataset.modo; renderSuprimentoMobile();
+  });
+
+  function atualizarStage(){
+    document.getElementById("supm-extra-stage").innerHTML = suprimentoExtraItensStage.map((it, idx) => `
+      <div class="inv-mobile-card">
+        <div class="inv-mobile-card-head">
+          <span class="name-cell">${escapeHtml(it.nome)}</span>
+          <button type="button" class="btn small ghost" data-remover="${idx}" title="Remover"><i class="ico" data-lucide="x"></i></button>
+        </div>
+        <div class="inv-mobile-card-body">
+          <div class="footnote">Quantidade: <strong>${fmtNum(it.qtd,3)}</strong> ${escapeHtml(it.unidadeMedida||"")}</div>
+        </div>
+      </div>
+    `).join("") || `<div class="empty-state">Nenhum item adicionado ainda.</div>`;
+    document.getElementById("supm-extra-stage").querySelectorAll("[data-remover]").forEach(b => {
+      b.addEventListener("click", () => { suprimentoExtraItensStage.splice(Number(b.dataset.remover), 1); atualizarStage(); });
+    });
+    if(window.lucide) lucide.createIcons();
+  }
+  atualizarStage();
+  if(window.lucide) lucide.createIcons();
+
+  document.getElementById("supm-extra-add").addEventListener("click", () => {
+    const inpNome = document.getElementById("supm-extra-insumo");
+    const inpQtd = document.getElementById("supm-extra-qtd");
+    const opt = [...document.querySelectorAll("#supm-extra-dl option")].find(o => o.value === inpNome.value);
+    if(!opt){ showAlert("Escolha um insumo da lista (digite e selecione uma das opções)."); return; }
+    if(inpQtd.value.trim()===""||Number(inpQtd.value)<=0){ showAlert("Informe uma quantidade maior que zero."); return; }
+    const insumoId = opt.dataset.id;
+    const ins = insumos.get(insumoId);
+    const idxExistente = suprimentoExtraItensStage.findIndex(it => it.insumoId === insumoId);
+    const item = { insumoId, nome: ins.nome, unidadeMedida: ins.unidade_medida||"", custoUnitario: ins.custo_kg_l_und||0, qtd: Number(inpQtd.value) };
+    if(idxExistente >= 0) suprimentoExtraItensStage[idxExistente] = item; else suprimentoExtraItensStage.push(item);
+    inpNome.value = ""; inpQtd.value = "";
+    atualizarStage();
+  });
+
+  document.getElementById("supm-extra-enviar").addEventListener("click", async () => {
+    if(!suprimentoExtraItensStage.length){ showAlert("Adicione ao menos 1 item antes de enviar."); return; }
+    const seqAlvoExtra = suprimentoSeqExtraAlvo(destino.tipo, destino.id, suprimentoSemanaSel);
+    const pedidoJaExistia = !!suprimentoPedidoAtual(destino.tipo, destino.id, suprimentoSemanaSel, seqAlvoExtra);
+    for(const it of suprimentoExtraItensStage){
+      await salvarItemSuprimentoPedido(destino.tipo, destino.id, suprimentoSemanaSel, it.insumoId, "0", 0, String(it.qtd), seqAlvoExtra);
+    }
+    if(!pedidoJaExistia){
+      const pedidoNovo = suprimentoPedidoAtual(destino.tipo, destino.id, suprimentoSemanaSel, seqAlvoExtra);
+      if(pedidoNovo) await suprimentoMarcarComoExtra(pedidoNovo.id);
+    }
+    const n = suprimentoExtraItensStage.length;
+    suprimentoExtraItensStage = [];
+    showAlert(`Solicitação enviada — ${n} item${n===1?"":"s"}. Já entra na conta de consumo da unidade; quem separa vai ver com a marca de "Pedido extra".`);
     renderSuprimentoMobile();
   });
 }
@@ -4140,6 +4255,19 @@ function suprimentoPedidoAtual(destinoTipo, destinoId, semana, seq=0){
 function suprimentoCalcularSugerido(estoqueLocal, ajuste, minimoQtd){
   return Math.max(0, (minimoQtd||0) - (estoqueLocal||0) + (ajuste||0));
 }
+// 19/12/2026: acha (ou decide o número de) a caixa onde uma "Solicitação extra" avulsa deve cair.
+// Reaproveita uma caixa extra já aberta nesta mesma semana, desde que ainda esteja em rascunho e marcada
+// como solicitação (pra não misturar com um "pedido extra" aberto pelo mecanismo de recontagem do café,
+// nem reabrir uma caixa que já foi separada/entregue). Senão, abre a próxima depois da mais alta que existir.
+function suprimentoSeqExtraAlvo(destinoTipo, destinoId, semana){
+  const seqs = suprimentoSeqsDestinoSemana(destinoTipo, destinoId, semana).filter(s => s > 0);
+  for(const s of seqs){
+    const p = suprimentoPedidoAtual(destinoTipo, destinoId, semana, s);
+    if(p && p.status === "rascunho" && (p.observacoes||"").startsWith(SUPRIMENTO_EXTRA_MARCA)) return s;
+  }
+  const todasSeqs = suprimentoSeqsDestinoSemana(destinoTipo, destinoId, semana);
+  return Math.max(0, ...todasSeqs) + 1;
+}
 // grava (upsert) um item do pedido da semana — cria o pedido (status rascunho) se ainda não existir.
 // pedidoFinalStrOuNull null/"" => usa o sugerido calculado (comportamento padrão, igual à planilha).
 async function salvarItemSuprimentoPedido(destinoTipo, destinoId, semana, insumoId, estoqueLocalStr, ajusteStr, pedidoFinalStrOuNull, seq=0){
@@ -4200,6 +4328,17 @@ async function marcarSuprimentoPedidoEntregue(pedidoId){
     await loadSuprimentoPedidos();
     return true;
   }catch(e){ showAlert(mensagemErro(e, "Erro ao marcar como entregue: ")); return false; }
+}
+// 19/12/2026: grava a marca de "Solicitação extra" nas observações do pedido, só na primeira vez que a
+// caixa é criada (não sobrescreve se já tiver outra coisa escrita, ex. alguém editando no desktop depois).
+async function suprimentoMarcarComoExtra(pedidoId){
+  const p = suprimentoPedidos.get(pedidoId);
+  if(!p || p.observacoes) return;
+  try{
+    const { error } = await sb.from('suprimento_pedidos').update({ observacoes: SUPRIMENTO_EXTRA_MARCA, ...carimbo() }).eq('id', pedidoId);
+    if(error) throw error;
+    await loadSuprimentoPedidos();
+  }catch(e){ /* não trava o fluxo por causa disso — o item já foi salvo */ }
 }
 
 /* ---- orçamento ---- */
@@ -12854,6 +12993,15 @@ let suprimentoMobileDataSel = null; // YYYY-MM-DD — 19/12/2026: data livre na 
 // 25/11/2026, mesmo padrão do café/padaria: caixa extra aberta na tela (destino|semana|seq) mas ainda
 // sem nenhuma linha salva no banco — só em memória, some ao recarregar a página.
 let suprimentoExtrasAbertos = new Set(); // "destino_tipo|destino_id__semana__seq"
+// 19/12/2026, pedido do Marcelo: colaborador em campo precisa pedir um item fora da contagem semanal
+// (ex. acabou o detergente no meio da semana) e isso já precisa entrar na conta de consumo da unidade.
+// "modo" alterna a tela mobile entre a contagem normal e este pedido avulso; "itensStage" é o que a
+// pessoa já adicionou nesta sessão, mas ainda não enviou.
+let suprimentoMobileModo = "contagem"; // "contagem" | "extra"
+let suprimentoExtraItensStage = []; // [{insumoId, nome, unidadeMedida, custoUnitario, qtd}]
+// marca de texto no início de observacoes do pedido, só pra quem separa reconhecer a origem da caixa
+// (o "chip warn — Pedido extra N" já aparece sozinho por causa do seq; isto é só o motivo).
+const SUPRIMENTO_EXTRA_MARCA = "[Solicitação extra via celular]";
 
 // "outros" (refrigerante, lanche, etc.) continua fora da lista de compra — só refeição aqui.
 // É o que alimenta a grade de Previsão de consumo / Totais editáveis (ainda só refeição).
