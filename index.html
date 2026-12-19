@@ -13089,9 +13089,10 @@ let pedidosInternosSemanaSel = null;
 let pedidosInternosGrupoSel = PEDIDOS_INTERNOS_GRUPOS[0];
 function pedidosInternosChaveDestino(d){ return `${d.tipo}|${d.id||""}`; }
 async function pedidosInternosPedidoAtual(destino, semana, grupo){
-  const { data, error } = await sb.from('pedidos_internos').select('*')
-    .eq('destino_tipo', destino.tipo).eq('semana', semana).eq('grupo', grupo)
-    .is('destino_id', destino.id).order('criado_em', { ascending:false }).limit(1);
+  let q = sb.from('pedidos_internos').select('*')
+    .eq('destino_tipo', destino.tipo).eq('semana', semana).eq('grupo', grupo);
+  q = destino.id ? q.eq('destino_id', destino.id) : q.is('destino_id', null);
+  const { data, error } = await q.order('criado_em', { ascending:false }).limit(1);
   if(error){ showAlert(mensagemErro(error, "Erro ao carregar pedido interno: ")); return null; }
   return (data && data[0]) || null;
 }
