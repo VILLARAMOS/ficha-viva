@@ -9052,7 +9052,7 @@ async function acessosChamarFunction(payload){
 }
 async function renderAcessos(){
   document.getElementById("page-title").textContent = "Gestão de acessos";
-  document.getElementById("page-desc").textContent = "Logins de campo — Suprimentos, Desperdícios, Estoque, Inventário, Insumos";
+  document.getElementById("page-desc").textContent = "Todos os logins — edição de acesso só nas áreas de campo (Suprimentos, Desperdícios, Estoque, Inventário, Insumos)";
   document.getElementById("topbar-actions").innerHTML = `<button class="btn primary" id="ac-novo-abrir"><i class="ico" data-lucide="user-plus"></i>Novo login</button>`;
   const content = getContentFresh();
   content.innerHTML = `<div class="es-wrap"><div id="ac-body">Carregando…</div></div>`;
@@ -9076,23 +9076,24 @@ function acessosRenderTabela(){
   const linhas = [...porUsuario.entries()].map(([id, areas]) => ({
     id, email: acessosCache.usuarios[id] || "(login sem e-mail visível)", areas,
   })).sort((a,b) => normalizeText(a.email).localeCompare(normalizeText(b.email)));
+  const areasSegurasIds = new Set((acessosCache.areasSeguras || ACESSOS_AREAS_SEGURAS.map(a=>a.id)));
   const nomeArea = id => (ACESSOS_AREAS_SEGURAS.find(a => a.id===id) || {}).nome || id;
   body.innerHTML = `
     <div class="panel">
-      <div class="panel-head"><h3><i class="ico" data-lucide="user-cog"></i>Logins de campo</h3></div>
+      <div class="panel-head"><h3><i class="ico" data-lucide="user-cog"></i>Todos os logins</h3></div>
       <div class="panel-body">
-        <details class="vi-help v12-help"><summary>${villaIconeInsumos("info")}O que esta tela faz</summary>Cria login e concede acesso só às áreas de operação de campo (unidades@, estoque@, inventario@ e afins). Acesso de diretoria, PCP, Compras e Financeiro continua sendo concedido só pelo Supabase, de propósito — pra ninguém se autopromover por aqui, nem sem querer.</details>
+        <details class="vi-help v12-help"><summary>${villaIconeInsumos("info")}O que esta tela faz</summary>Mostra todos os logins e suas áreas, mas só cria login e concede/revoga acesso às áreas de operação de campo (unidades@, estoque@, inventario@ e afins) — em destaque abaixo. Áreas em cinza (diretoria, PCP, compras, financeiro etc.) são só pra consulta: continuam sendo concedidas só pelo Supabase, de propósito, pra ninguém se autopromover por aqui, nem sem querer. "Resetar senha" funciona pra qualquer login da lista.</details>
       </div>
       <div class="table-wrap es-table"><table>
         <thead><tr><th>Login</th><th>Acessos</th><th style="text-align:right;">Ações</th></tr></thead>
         <tbody>${linhas.map(l => `<tr data-ac-id="${l.id}">
           <td class="name-cell">${escapeHtml(l.email)}</td>
-          <td>${l.areas.map(a => `<span class="chip neutral" style="margin:2px 4px 2px 0;">${escapeHtml(nomeArea(a.area))} · ${a.nivel}</span>`).join("") || "—"}</td>
+          <td>${l.areas.map(a => `<span class="chip ${areasSegurasIds.has(a.area)?"neutral":"neutral"}" style="margin:2px 4px 2px 0;${areasSegurasIds.has(a.area)?"":"opacity:.55;"}" ${areasSegurasIds.has(a.area)?"":'title="Área fora desta tela — gerenciada só pelo Supabase"'}>${escapeHtml(nomeArea(a.area))} · ${a.nivel}</span>`).join("") || "—"}</td>
           <td style="text-align:right; white-space:nowrap;">
             <button type="button" class="btn small" data-ac-editar="${l.id}">Editar acesso</button>
             <button type="button" class="btn small ghost" data-ac-senha="${l.id}">Resetar senha</button>
           </td>
-        </tr>`).join("") || `<tr><td colspan="3" class="empty-state">Nenhum login de campo cadastrado ainda — use "Novo login".</td></tr>`}</tbody>
+        </tr>`).join("") || `<tr><td colspan="3" class="empty-state">Nenhum login cadastrado ainda — use "Novo login".</td></tr>`}</tbody>
       </table></div>
     </div>
     <div id="ac-form-area" style="margin-top:16px;"></div>
@@ -9117,6 +9118,7 @@ function acessosAbrirForm(usuarioExistente){
           <label class="v12-date" style="flex:1; min-width:220px;">E-mail <input type="email" id="ac-email" placeholder="ex.: unidades@bistrovillaramos.com.br"></label>
           <label class="v12-date" style="flex:1; min-width:180px;">Senha <input type="text" id="ac-senha-nova" placeholder="mínimo 6 caracteres"></label>
         </div>`}
+        ${usuarioExistente && [...areasAtuais.keys()].some(id => !ACESSOS_AREAS_SEGURAS.some(a=>a.id===id)) ? `<div class="footnote" style="margin-bottom:8px;">Este login também tem acesso a outras áreas (diretoria, PCP, financeiro etc.) — isso não aparece aqui e não é alterado ao salvar.</div>` : ""}
         <div class="footnote" style="margin-bottom:8px;">Marque as áreas e o nível de acesso deste login:</div>
         <div style="display:flex; flex-direction:column; gap:8px;">
           ${ACESSOS_AREAS_SEGURAS.map(a => `<label style="display:flex; align-items:center; gap:10px;">
