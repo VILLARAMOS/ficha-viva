@@ -708,7 +708,7 @@ const VIEWS = {
   desperdicio: renderDesperdicio,
   suprimento: renderSuprimento,
   inventario: renderInventario,
-  pedidosinternos: () => renderEmConstrucao("Pedidos Internos", "inbox"),
+  pedidosinternos: () => renderPedidosInternos(),
   ajuda: renderAjuda,
   acessos: renderAcessos,
 };
@@ -2301,7 +2301,7 @@ const villaGrupos = [
     ["orcamento","Orçamentos","wallet","Orçado, comprado e saldo"]]],
   ["Unidades","building-2",[
     ["suprimento","Suprimentos","package-plus","Mínimos e pedidos"],
-    ["pedidosinternos","Pedidos Internos","inbox","Em construção"],
+    ["pedidosinternos","Pedidos Internos","inbox","Requisição por unidade, sugestão pelo cardápio"],
     ["desperdicio","Desperdícios","recycle","Registros e painel"]]],
   // 19/12/2026, pedido do Marcelo: botão "ao lado de Ajuda" — só aparece pra diretoria e só fora do
   // celular (ver possoVerView). Gerencia login e acesso só dos logins de campo (ver renderAcessos).
@@ -2761,9 +2761,9 @@ function possoVerView(view){
   if((view === 'ajuda' || view === 'pedidosinternos') && souLoginDeCampoRestrito()) return false;
   if(view === 'ajuda' || view === 'inicio') return true;
   if(meusAcessos.diretoria) return true;
-  // 18/12/2026, pedido do Marcelo: "Pedidos Internos" (ainda "Em construção") não é mais visível pra
-  // todo mundo — só pra quem já vê Suprimentos (mesmo grupo "Unidades" no menu), igual Diretoria acima.
-  if(view === 'pedidosinternos') return temAcesso('suprimentos','leitura');
+  // 19/12/2026: Pedidos Internos agora tem área própria ('pedidos_internos') — Aline, Stephanie,
+  // Jaque e Jéssica (compras) receberam acesso completo; deixa de piggybackear em 'suprimentos'.
+  if(view === 'pedidosinternos') return temAcesso('pedidos_internos','leitura') || temAcesso('compras','leitura');
   if(view === 'painel') return temAcesso('faturamento','leitura') || temAcesso('compras','leitura') || temAcesso('pcp','leitura');
   const area = VIEW_AREA[view];
   return area ? temAcesso(area, 'leitura') : false;
@@ -13040,6 +13040,180 @@ function itensComprasDoContrato(ct, contratoId){
   const itens = itensRefeicaoDoContrato(contratoId);
   if(!ct.cafe_terceirizado) return itens.concat(itensCafeDoContrato(contratoId));
   return itens;
+}
+
+/* ---- Pedidos Internos (19/12/2026): requisição de compra da própria unidade (Filial/Matriz/RB),
+   gerada por sugestão do cardápio real da semana — NÃO é o mesmo que Suprimentos (que é o centro
+   abastecendo quem ele atende); aqui é a unidade pedindo pra Compras o que ela mesma vai produzir.
+   Reaproveita os mesmos blocos de cálculo já usados em Compras > Lista de compra
+   (quantidadePrevista/insumosUnidadeItemCompra/itensComprasDoContrato), sem tocar
+   em renderListaCompraResultado nem no resultado que a Jéssica já vê lá. v1: sugestão é o total
+   bruto da semana a partir do cardápio, SEM abater estoque ainda (ela confere/ajusta na mão antes
+   de enviar) — abate automático fica pra uma rodada futura se fizer falta. */
+const PEDIDOS_INTERNOS_GRUPOS = ["PROTEÍNAS","BASE","GUARNIÇÕES E MERCADO","LIMPEZA E DESCARTÁVEIS"];
+const PEDIDOS_INTERNOS_DESTINOS = [
+  {tipo:"filial", id:null, nome:"Filial"},
+  {tipo:"matriz", id:null, nome:"Matriz"},
+  {tipo:"contrato", id:"02ad6f64-ab45-4174-9292-ad01a9f69e26", nome:"RB BRAGANTINO (só café — refeição é da Matriz)"},
+];
+function pedidosInternosDemandaBruta(destinoTipo, destinoId, semana){
+  const almocoIdx = indiceCardapioAlmoco();
+  const cafeIdx = indiceCafeSemana();
+  const coletor = criarColetorReceitas();
+  const totalInsumos = new Map(); // insumo_id -> kg/und bruto na semana
+  const somaContrato = (ct, id, itensContrato) => {
+    DIAS_ORDEM.forEach(dia => {
+      if(!contratoVigenteNoDia(ct, semana, dia)) return;
+      itensContrato.forEach(item => {
+        const q = quantidadePrevista(id, item.produto_id, dia, semana);
+        if(!q) return;
+        mergeInsumosInto(totalInsumos, insumosUnidadeItemCompra(almocoIdx, cafeIdx, item.produto_id, ct, semana, dia, q, coletor));
+      });
+    });
+  };
+  if(destinoTipo === "contrato"){
+    const ct = contratoOuExtra(destinoId);
+    if(!ct) return totalInsumos;
+    somaContrato(ct, destinoId, itensCafeDoContrato(destinoId)); // contrato aqui é sempre só a fatia de café
+  } else {
+    [...contratos.entries()].filter(([,c]) => c.ativo).forEach(([id, ct]) => {
+      const un = ct.unidade === "filial" ? "filial" : "matriz";
+      if(un !== destinoTipo) return;
+      somaContrato(ct, id, itensComprasDoContrato(ct, id));
+    });
+  }
+  return totalInsumos;
+}
+let pedidosInternosDestinoSel = PEDIDOS_INTERNOS_DESTINOS[0];
+let pedidosInternosSemanaSel = null;
+let pedidosInternosGrupoSel = PEDIDOS_INTERNOS_GRUPOS[0];
+function pedidosInternosChaveDestino(d){ return `${d.tipo}|${d.id||""}`; }
+async function pedidosInternosPedidoAtual(destino, semana, grupo){
+  const { data, error } = await sb.from('pedidos_internos').select('*')
+    .eq('destino_tipo', destino.tipo).eq('semana', semana).eq('grupo', grupo)
+    .is('destino_id', destino.id).order('criado_em', { ascending:false }).limit(1);
+  if(error){ showAlert(mensagemErro(error, "Erro ao carregar pedido interno: ")); return null; }
+  return (data && data[0]) || null;
+}
+async function renderPedidosInternos(){
+  const content = getContentFresh();
+  if(!pedidosInternosSemanaSel) pedidosInternosSemanaSel = (semanaDiaDaData(hojeYMD())||{}).semana || 1;
+  const destino = pedidosInternosDestinoSel;
+  const semana = pedidosInternosSemanaSel;
+  const grupo = pedidosInternosGrupoSel;
+  const souCompradora = temAcesso('compras','completo');
+  content.innerHTML = `<div class="panel" style="margin-bottom:14px;"><div class="panel-body">
+      <div class="menu-controls" style="margin:0;">
+        <label class="v12-date">${villaIconeInsumos("map-pin")}Unidade
+          <select id="pi-destino">${PEDIDOS_INTERNOS_DESTINOS.map((d,i) => `<option value="${i}" ${d===destino?"selected":""}>${escapeHtml(d.nome)}</option>`).join("")}</select>
+        </label>
+        <label class="v12-date">${villaIconeInsumos("calendar-days")}Semana
+          <select id="pi-semana">${suprimentoSemanasOpcoes().map(s=>`<option value="${s}" ${s===semana?"selected":""}>${escapeHtml(rotuloSemana(s))} (${intervaloSemana(s)})</option>`).join("")}</select>
+        </label>
+      </div>
+      <div class="seg-toggle" id="pi-grupo" style="margin-top:10px; flex-wrap:wrap;">
+        ${PEDIDOS_INTERNOS_GRUPOS.map(g => `<button type="button" data-grupo="${escapeHtml(g)}" class="${g===grupo?"active":""}">${escapeHtml(g)}</button>`).join("")}
+      </div>
+    </div></div>
+    <div id="pi-corpo"><div class="empty-state">Carregando…</div></div>
+    ${souCompradora ? `<div id="pi-fila" style="margin-top:18px;"></div>` : ""}`;
+  document.getElementById("pi-destino").addEventListener("change", e => { pedidosInternosDestinoSel = PEDIDOS_INTERNOS_DESTINOS[Number(e.target.value)]; renderPedidosInternos(); });
+  document.getElementById("pi-semana").addEventListener("change", e => { pedidosInternosSemanaSel = parseInt(e.target.value,10); renderPedidosInternos(); });
+  document.getElementById("pi-grupo").addEventListener("click", e => {
+    const b = e.target.closest("button[data-grupo]"); if(!b) return;
+    pedidosInternosGrupoSel = b.dataset.grupo; renderPedidosInternos();
+  });
+  const demanda = pedidosInternosDemandaBruta(destino.tipo, destino.id, semana);
+  const pedidoExistente = await pedidosInternosPedidoAtual(destino, semana, grupo);
+  const itensExistentes = new Map((pedidoExistente?.itens||[]).map(it => [it.insumo_id || it.nome, it]));
+  const candidatos = [...insumos.entries()]
+    .filter(([id, ins]) => ins.ativo !== false && ins.grupo_compra === grupo && (demanda.get(id) > 0 || itensExistentes.has(id)))
+    .sort((a,b) => normalizeText(a[1].nome).localeCompare(normalizeText(b[1].nome)));
+  const catalogoGrupo = [...insumos.entries()].filter(([,ins]) => ins.ativo !== false && ins.grupo_compra === grupo);
+  const corpo = document.getElementById("pi-corpo");
+  const travado = pedidoExistente && pedidoExistente.status !== "solicitado";
+  corpo.innerHTML = `
+    ${pedidoExistente ? `<div class="footnote" style="margin-bottom:8px;">Status atual: <strong>${escapeHtml({solicitado:"Solicitado", comprado:"Comprado", entregue:"Entregue"}[pedidoExistente.status]||pedidoExistente.status)}</strong>${travado?" — já enviado, não dá mais pra editar por aqui.":""}</div>` : ""}
+    <div class="table-wrap" tabindex="0"><table class="tbl-compact"><thead><tr><th>Insumo</th><th>Unidade</th><th>Sugerido (cardápio)</th><th>Solicitado</th></tr></thead><tbody>
+      ${candidatos.map(([id, ins]) => {
+        const sugerido = demanda.get(id) || 0;
+        const existente = itensExistentes.get(id);
+        const valor = existente ? existente.qtd_solicitada : sugerido;
+        return `<tr>
+          <td class="name-cell">${escapeHtml(ins.nome)}</td>
+          <td>${escapeHtml(ins.unidade_medida||"")}</td>
+          <td class="num-cell">${fmtNum(sugerido,3)}</td>
+          <td class="num-cell"><input type="number" min="0" step="0.001" class="pi-qtd" data-id="${id}" value="${valor?fmtNum(valor,3):""}" ${travado?"disabled":""}></td>
+        </tr>`;
+      }).join("") || `<tr><td colspan="4" class="empty-state">Nenhum item desse grupo no cardápio desta semana ainda — use "Adicionar outro item" abaixo se precisar mesmo assim.</td></tr>`}
+    </tbody></table></div>
+    ${travado ? "" : `
+    <div class="field" style="margin-top:12px; max-width:420px;">
+      <label for="pi-add-insumo">Adicionar outro item (fora da sugestão)</label>
+      <input type="text" id="pi-add-insumo" list="pi-add-dl" autocomplete="off" placeholder="Buscar insumo do grupo…">
+      <datalist id="pi-add-dl">${catalogoGrupo.map(([id,ins]) => `<option value="${escapeHtml(ins.nome)}" data-id="${id}"></option>`).join("")}</datalist>
+      <input type="number" min="0" step="0.001" id="pi-add-qtd" placeholder="Quantidade" style="margin-top:6px; max-width:160px;">
+      <button type="button" class="btn secondary" id="pi-add-btn" style="margin-top:8px;"><i class="ico" data-lucide="plus"></i>Adicionar</button>
+    </div>
+    <button type="button" class="btn primary" id="pi-enviar" style="margin-top:14px;"><i class="ico" data-lucide="send"></i>Enviar pedido interno</button>`}
+  `;
+  if(window.lucide) lucide.createIcons();
+  if(travado) return;
+  let extras = []; // itens adicionados fora da sugestão nesta sessão de edição
+  document.getElementById("pi-add-btn").addEventListener("click", () => {
+    const inpNome = document.getElementById("pi-add-insumo");
+    const inpQtd = document.getElementById("pi-add-qtd");
+    const opt = [...document.querySelectorAll("#pi-add-dl option")].find(o => o.value === inpNome.value);
+    if(!opt){ showAlert("Escolha um insumo da lista (digite e selecione uma das opções)."); return; }
+    if(inpQtd.value.trim()===""||Number(inpQtd.value)<=0){ showAlert("Informe uma quantidade maior que zero."); return; }
+    extras.push({ insumo_id: opt.dataset.id, nome: insumos.get(opt.dataset.id)?.nome||"", qtd: Number(inpQtd.value) });
+    inpNome.value = ""; inpQtd.value = "";
+    const tbody = corpo.querySelector("tbody");
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td class="name-cell">${escapeHtml(insumos.get(opt.dataset.id)?.nome||"")}</td><td>${escapeHtml(insumos.get(opt.dataset.id)?.unidade_medida||"")}</td><td class="num-cell">—</td><td class="num-cell"><input type="number" min="0" step="0.001" class="pi-qtd" data-id="${opt.dataset.id}" value="${Number(inpQtd.value)}"></td>`;
+    tbody.appendChild(tr);
+  });
+  document.getElementById("pi-enviar").addEventListener("click", async () => {
+    const itens = [...corpo.querySelectorAll(".pi-qtd")].map(inp => {
+      const id = inp.dataset.id;
+      const ins = insumos.get(id);
+      const qtd = Number(inp.value)||0;
+      if(qtd <= 0) return null;
+      return { insumo_id:id, nome: ins?.nome||"", unidade_medida: ins?.unidade_medida||"", qtd_sugerida: demanda.get(id)||0, qtd_solicitada: qtd };
+    }).filter(Boolean);
+    if(!itens.length){ showAlert("Informe ao menos 1 item antes de enviar."); return; }
+    const payload = { destino_tipo:destino.tipo, destino_id:destino.id||null, semana, grupo, itens, status:"solicitado" };
+    const { error } = pedidoExistente
+      ? await sb.from('pedidos_internos').update(payload).eq('id', pedidoExistente.id)
+      : await sb.from('pedidos_internos').insert([payload]);
+    if(error){ showAlert(mensagemErro(error, "Erro ao enviar pedido interno: ")); return; }
+    showAlert(`Pedido interno enviado — ${itens.length} item${itens.length===1?"":"s"}. Vai aparecer na fila da compradora.`);
+    renderPedidosInternos();
+  });
+  if(souCompradora) renderPedidosInternosFila();
+}
+async function renderPedidosInternosFila(){
+  const el = document.getElementById("pi-fila");
+  if(!el) return;
+  const { data, error } = await sb.from('pedidos_internos').select('*').neq('status','entregue').order('criado_em', { ascending:false }).limit(50);
+  if(error){ el.innerHTML = `<div class="empty-state">Erro ao carregar fila: ${escapeHtml(error.message)}</div>`; return; }
+  const nomeDestino = (tipo, id) => PEDIDOS_INTERNOS_DESTINOS.find(d => d.tipo===tipo && (d.id||null)===(id||null))?.nome || tipo;
+  el.innerHTML = `<h3 style="margin:0 0 8px;">Fila de Pedidos Internos (pra comprar)</h3>
+    <div class="table-wrap" tabindex="0"><table class="tbl-compact"><thead><tr><th>Unidade</th><th>Semana</th><th>Grupo</th><th>Itens</th><th>Status</th><th></th></tr></thead><tbody>
+    ${(data||[]).map(p => `<tr>
+      <td>${escapeHtml(nomeDestino(p.destino_tipo, p.destino_id))}</td>
+      <td>${escapeHtml(rotuloSemana(p.semana))}</td>
+      <td>${escapeHtml(p.grupo)}</td>
+      <td>${(p.itens||[]).length}</td>
+      <td>${escapeHtml({solicitado:"Solicitado",comprado:"Comprado"}[p.status]||p.status)}</td>
+      <td>${p.status==="solicitado"?`<button type="button" class="btn small secondary" data-pi-avancar="${p.id}" data-pi-para="comprado">Marcar comprado</button>`:""}${p.status==="comprado"?`<button type="button" class="btn small secondary" data-pi-avancar="${p.id}" data-pi-para="entregue">Marcar entregue</button>`:""}</td>
+    </tr>`).join("") || `<tr><td colspan="6" class="empty-state">Nada pendente.</td></tr>`}
+    </tbody></table></div>`;
+  el.querySelectorAll("[data-pi-avancar]").forEach(b => b.addEventListener("click", async () => {
+    const { error } = await sb.from('pedidos_internos').update({ status: b.dataset.piPara }).eq('id', b.dataset.piAvancar);
+    if(error){ showAlert(mensagemErro(error, "Erro ao atualizar status: ")); return; }
+    renderPedidosInternosFila();
+  }));
 }
 
 /* ---- rascunho pendente da Lista de compra (v2: fluxo por semana — clientes + ajuste + gerar, tudo numa tela) ---- */
