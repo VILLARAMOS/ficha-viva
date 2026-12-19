@@ -670,6 +670,12 @@ const LS_MANTER_CONECTADO = 'fv-manter-conectado';
 
 let currentUser = null;
 let currentView = "inicio";
+// 19/12/2026, pedido do Marcelo: no celular, o botão/gesto "voltar" do sistema saía do aplicativo
+// inteiro, porque a navegação da Ficha Viva nunca empurrava nada no histórico do navegador (trocar de
+// módulo era só re-render). Esta flag marca quando estamos restaurando uma tela a partir de um "voltar"
+// (ver popstate mais abaixo), pra não empilhar de novo o mesmo passo. Precisa estar declarada aqui em
+// cima (não junto do goToView) porque renderDesperdicioMobile(), que fica antes, já referencia ela.
+let villaNavRestaurando = false;
 
 // Detecta em tempo real quando a sessão cai (token não pôde ser renovado — ex. expirou,
 // foi revogado, ou "Sair" foi clicado em outra aba). Sem isso, a tela ficava "logada"
@@ -845,6 +851,12 @@ async function desperdicioSalvarRegistro(semana, dia, params){
 // 100% do motor do desktop (desperdicioSalvarRegistro, pcpCalcularDia, pcpConferenciaLinhas).
 let desperdicioMobileOrigemSel = null; // "producao:matriz" ou "cliente:<contratoId>"
 let desperdicioMobileDataSel = null;   // YYYY-MM-DD
+// 19/12/2026: empilha o passo atual (origem + dia) no histórico do navegador, pra "voltar" no celular
+// desfazer um passo de cada vez (cardápio -> dia em branco -> origem em branco) em vez de sair do app.
+function despmEmpilhar(){
+  if(villaNavRestaurando) return;
+  history.pushState({ view: "desperdicio", origem: desperdicioMobileOrigemSel, data: desperdicioMobileDataSel }, "");
+}
 function desperdicioMobileOrigens(){
   const lista = [{ chave: "producao:matriz", nome: "Cozinha Matriz (Produção)" }];
   [...contratos.entries()].filter(([,c]) => c.ativo).forEach(([id,c]) => {
@@ -878,15 +890,15 @@ async function renderDesperdicioMobile(){
 
   if(!desperdicioMobileOrigemSel){
     sub.innerHTML = montarTopo() + `<div class="empty-state">Selecione o cliente ou "Cozinha Matriz" pra lançar o desperdício.</div>`;
-    document.getElementById("despm-origem").addEventListener("change", e => { desperdicioMobileOrigemSel = e.target.value || null; renderDesperdicioMobile(); });
+    document.getElementById("despm-origem").addEventListener("change", e => { desperdicioMobileOrigemSel = e.target.value || null; despmEmpilhar(); renderDesperdicioMobile(); });
     return;
   }
 
   const sd = semanaDiaDaData(desperdicioMobileDataSel);
   if(!sd){
     sub.innerHTML = montarTopo() + `<div class="empty-state">Data antes do início do calendário do sistema (31/08/2026) — escolha outra data.</div>`;
-    document.getElementById("despm-origem").addEventListener("change", e => { desperdicioMobileOrigemSel = e.target.value || null; renderDesperdicioMobile(); });
-    document.getElementById("despm-data").addEventListener("change", e => { desperdicioMobileDataSel = e.target.value; renderDesperdicioMobile(); });
+    document.getElementById("despm-origem").addEventListener("change", e => { desperdicioMobileOrigemSel = e.target.value || null; despmEmpilhar(); renderDesperdicioMobile(); });
+    document.getElementById("despm-data").addEventListener("change", e => { desperdicioMobileDataSel = e.target.value; despmEmpilhar(); renderDesperdicioMobile(); });
     return;
   }
   const { semana, dia } = sd;
@@ -961,8 +973,8 @@ async function renderDesperdicioMobile(){
       <button class="btn primary" id="despm-salvar" style="flex:1 1 100%;"><i class="ico" data-lucide="save"></i>Salvar</button>
     </div>` : ""}
   `;
-  document.getElementById("despm-origem").addEventListener("change", e => { desperdicioMobileOrigemSel = e.target.value || null; renderDesperdicioMobile(); });
-  document.getElementById("despm-data").addEventListener("change", e => { desperdicioMobileDataSel = e.target.value; renderDesperdicioMobile(); });
+  document.getElementById("despm-origem").addEventListener("change", e => { desperdicioMobileOrigemSel = e.target.value || null; despmEmpilhar(); renderDesperdicioMobile(); });
+  document.getElementById("despm-data").addEventListener("change", e => { desperdicioMobileDataSel = e.target.value; despmEmpilhar(); renderDesperdicioMobile(); });
 
   const btnSalvar = document.getElementById("despm-salvar");
   if(btnSalvar) btnSalvar.addEventListener("click", async () => {
@@ -2355,11 +2367,35 @@ function goToView(view){
     else if(view === "suprimento") suprimentoSemanaSel = null;
   }
   currentView = view;
+  // 19/12/2026: empilha cada troca de módulo no histórico do navegador (exceto quando estamos
+  // restaurando por causa de um "voltar" — ver popstate abaixo). O primeiro goToView da sessão (logo
+  // após o login) usa replaceState em vez de pushState, pra não criar uma entrada de "voltar pro nada".
+  if(!villaNavRestaurando){
+    if(history.state) history.pushState({ view }, "");
+    else history.replaceState({ view }, "");
+  }
   document.querySelectorAll(".nav-btn[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === view));
   document.getElementById("btn-orientacoes").hidden = !ORIENTACOES_POR_VIEW[view];
   document.querySelector(".topbar-title")?.classList.toggle("inline-desc", view === "inicio");
   VIEWS[view]();
 }
+
+// 19/12/2026: trata o "voltar" do navegador/celular (gesto/botão do sistema) restaurando o passo
+// anterior em vez de deixar sair do aplicativo. Sem isso, qualquer troca de módulo ou passo dentro do
+// Desperdício mobile não deixava rastro no histórico, então o primeiro "voltar" já fechava o app.
+window.addEventListener("popstate", ev => {
+  const estado = ev.state;
+  villaNavRestaurando = true;
+  try{
+    const view = (estado && estado.view) || primeiraViewPermitida() || "inicio";
+    if(view !== currentView) goToView(view);
+    if(view === "desperdicio" && villaMobile.matches){
+      desperdicioMobileOrigemSel = estado ? (estado.origem || null) : null;
+      desperdicioMobileDataSel = estado ? (estado.data || null) : null;
+      renderDesperdicioMobile();
+    }
+  } finally { villaNavRestaurando = false; }
+});
 
 document.querySelectorAll(".nav-btn[data-view]").forEach(b => b.addEventListener("click", () => goToView(b.dataset.view)));
 
