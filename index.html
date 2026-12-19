@@ -9092,7 +9092,10 @@ async function renderAcessos(){
 }
 function acessosRenderTabela(){
   const body = document.getElementById("ac-body");
-  const porUsuario = new Map(); // user_id -> [{area,nivel}]
+  // 19/12/2026 (ajuste): parte de TODOS os logins (acessosCache.usuarios), não só de quem já tem
+  // alguma linha em usuario_acessos — senão um login recém-criado sem nenhuma área concedida ainda
+  // (ex.: logo após "Novo login" dar erro no meio do caminho) fica invisível e sem jeito de editar.
+  const porUsuario = new Map(Object.keys(acessosCache.usuarios || {}).map(id => [id, []])); // user_id -> [{area,nivel}]
   (acessosCache.acessos||[]).forEach(a => {
     if(!porUsuario.has(a.user_id)) porUsuario.set(a.user_id, []);
     porUsuario.get(a.user_id).push(a);
