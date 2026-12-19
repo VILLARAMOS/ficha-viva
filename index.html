@@ -895,25 +895,34 @@ async function renderDesperdicioMobile(){
   const ehProducao = desperdicioMobileOrigemSel === "producao:matriz";
   const contratoId = ehProducao ? null : desperdicioMobileOrigemSel.slice("cliente:".length);
   let itens = []; // {fichaId, nome, refKg (previsto ou enviado), custoKg, salvo}
-  if(ehProducao){
-    const resU = pcpCalcularDia(semana, dia, "matriz", null, null);
-    itens = resU.receitas.filter(r => r.fichaId && r.total > 0).map(it => ({
-      fichaId: it.fichaId, nome: it.nome, refKg: it.total,
-      custoKg: custoFichaOuInsumo({ ficha_id: it.fichaId }) || 0,
-      salvo: desperdicioRegistrosCache.get("producao:matriz|" + it.fichaId) || null,
-    }));
-  } else {
-    const res = pcpCalcularDia(semana, dia, null, null, null);
-    const linhas = pcpConferenciaLinhas(res, dia);
-    const grupo = linhas.find(l => String(l.cliente.id) === String(contratoId));
-    itens = grupo ? grupo.itens.filter(it => it.fichaId).map(it => {
-      const refKg = it.qtdEnviada != null ? it.qtdEnviada : it.qtdPrevista;
-      return {
-        fichaId: it.fichaId, nome: it.nome, refKg,
+  let erroCalculo = null;
+  // 19/12/2026: try/catch temporário pra diagnosticar "não apareceu cardápio" — se o motor do PCP
+  // lançar um erro (ex. aviso vira exceção, dependência não carregada), a tela mostra a mensagem em
+  // vez de só ficar vazia/travada em silêncio. Remover depois de confirmado o motivo real.
+  try{
+    if(ehProducao){
+      const resU = pcpCalcularDia(semana, dia, "matriz", null, null);
+      itens = resU.receitas.filter(r => r.fichaId && r.total > 0).map(it => ({
+        fichaId: it.fichaId, nome: it.nome, refKg: it.total,
         custoKg: custoFichaOuInsumo({ ficha_id: it.fichaId }) || 0,
-        salvo: desperdicioRegistrosCache.get(contratoId + "|" + it.fichaId) || null,
-      };
-    }) : [];
+        salvo: desperdicioRegistrosCache.get("producao:matriz|" + it.fichaId) || null,
+      }));
+    } else {
+      const res = pcpCalcularDia(semana, dia, null, null, null);
+      const linhas = pcpConferenciaLinhas(res, dia);
+      const grupo = linhas.find(l => String(l.cliente.id) === String(contratoId));
+      itens = grupo ? grupo.itens.filter(it => it.fichaId).map(it => {
+        const refKg = it.qtdEnviada != null ? it.qtdEnviada : it.qtdPrevista;
+        return {
+          fichaId: it.fichaId, nome: it.nome, refKg,
+          custoKg: custoFichaOuInsumo({ ficha_id: it.fichaId }) || 0,
+          salvo: desperdicioRegistrosCache.get(contratoId + "|" + it.fichaId) || null,
+        };
+      }) : [];
+    }
+  } catch(e){
+    console.error("renderDesperdicioMobile:", e);
+    erroCalculo = e.message || String(e);
   }
 
   const resumo = itens.reduce((acc, it) => {
@@ -926,7 +935,9 @@ async function renderDesperdicioMobile(){
 
   sub.innerHTML = montarTopo() + `
     <div class="inv-mobile-scroll">
-      <div id="despm-lista">${!itens.length
+      <div id="despm-lista">${erroCalculo
+        ? `<div class="empty-state" style="color:#b42318;">Erro ao calcular o cardápio desse dia: ${escapeHtml(erroCalculo)}</div>`
+        : !itens.length
         ? `<div class="empty-state">Nenhum prato encontrado no cardápio desse dia pra ${ehProducao?"a Cozinha Matriz":"esse cliente"}.</div>`
         : itens.map(it => `<div class="inv-mobile-card">
             <div class="inv-mobile-card-head">
