@@ -1175,6 +1175,10 @@ async function renderSuprimento(){
   if(!suprimentoSemanaSel) suprimentoSemanaSel = (semanaDiaDaData(hojeYMD())||{}).semana || 1;
   if(!suprimentoMesSel) suprimentoMesSel = hojeYMD().slice(0,7)+"-01";
 
+  // 19/12/2026, pedido do Marcelo: em celular mostra só a contagem de estoque local (login
+  // unidades@) — os outros subtabs (mínimos/orçamento/itens/envios) continuam só no desktop.
+  if(villaMobile.matches){ await renderSuprimentoMobile(); if(window.lucide) lucide.createIcons(); return; }
+
   const subtabs = [
     {id:"minimos", nome:"Mínimos", ico:"list-checks"},
     {id:"pedido", nome:"Pedido / separação", ico:"clipboard-list"},
@@ -1203,6 +1207,99 @@ async function renderSuprimento(){
   else if(suprimentoSubView === "envios") renderSuprimentoEnviosTab();
   else renderSuprimentoItensTab();
   if(window.lucide) lucide.createIcons();
+}
+villaMobile.addEventListener("change", () => { if(currentView === "suprimento") renderSuprimento(); });
+
+// 19/12/2026, pedido do Marcelo: tela mobile do login único "unidades@" — só a contagem de
+// "estoque local" (reaproveita o MESMO motor/estado da aba Pedido/separação: suprimentoDestinoSel,
+// suprimentoListaSel, suprimentoSemanaSel, salvarItemSuprimentoPedido). Sem mínimos/ajuste/pedido
+// final/sugerido/subtotal em tela — só o insumo e o campo que o colaborador de fato preenche.
+// Semana sempre a atual (sem seletor manual, igual ao Inventário mobile). Se a caixa (seq) da
+// semana já estiver separada/entregue, abre a próxima automaticamente (pedido extra), confirmado
+// pelo Marcelo via AskUserQuestion em 19/12/2026 — sem perguntar, sem botão.
+async function renderSuprimentoMobile(){
+  if(!suprimentoDestinos().some(d => suprimentoDestinoChave(d.tipo,d.id)===suprimentoDestinoSel)) suprimentoDestinoSel = "matriz|";
+  suprimentoSemanaSel = (semanaDiaDaData(hojeYMD())||{}).semana || 1;
+  const destino = suprimentoDestinoAtual();
+  const minimosMapa = suprimentoMinimoPorDestino(destino.tipo, destino.id);
+  const seqs = suprimentoSeqsDestinoSemana(destino.tipo, destino.id, suprimentoSemanaSel);
+  const seqAtual = seqs[seqs.length-1];
+  const pedidoAtualBruto = suprimentoPedidoAtual(destino.tipo, destino.id, suprimentoSemanaSel, seqAtual);
+  const travado = !!(pedidoAtualBruto && pedidoAtualBruto.status !== "rascunho");
+  const seqAlvo = travado ? seqAtual + 1 : seqAtual;
+  const pedidoAlvo = travado ? null : pedidoAtualBruto;
+  let itensDoPedido = new Map(((pedidoAlvo && pedidoAlvo.itens) || []).map(it => [it.insumo_id, it]));
+
+  const content = getContentFresh();
+  content.innerHTML = `<div class="es-wrap"><div id="supm-body"></div></div>`;
+  const sub = document.getElementById("supm-body");
+  sub.innerHTML = `
+    <div class="inv-mobile-scroll">
+      <div class="inv-mobile-top">
+        <label class="v12-date">${villaIconeInsumos("map-pin")}Destino ${suprimentoDestinoSelectHtml("supm-destino")}</label>
+        <div style="margin:10px 0 8px;">${suprimentoListaToggleHtml("supm-lista")}</div>
+        <div class="footnote" style="margin:0 0 10px;">Semana: ${escapeHtml(rotuloSemana(suprimentoSemanaSel))} (${intervaloSemana(suprimentoSemanaSel)})${seqAlvo>0?` · <strong>pedido extra</strong> (o pedido normal desta semana já foi separado/entregue)`:""}</div>
+        <div class="search-bar" style="margin-bottom:10px;">
+          <label class="v9-find">${villaIconeInsumos("search")}<input aria-label="Pesquisar" type="text" id="supm-search" placeholder="Buscar insumo…" value="${escapeHtml(suprimentoFilter)}"></label>
+        </div>
+      </div>
+      <div id="supm-lista"></div>
+      <div class="footnote" id="supm-count" style="text-align:center; margin-top:6px;"></div>
+    </div>
+    <div class="inv-mobile-bar">
+      <button class="btn primary" id="supm-salvar" style="flex:1 1 100%;"><i class="ico" data-lucide="save"></i>Salvar contagem</button>
+    </div>
+  `;
+  document.getElementById("supm-destino").addEventListener("change", e => { suprimentoDestinoSel = e.target.value; renderSuprimentoMobile(); });
+  document.getElementById("supm-lista").addEventListener("click", e => {
+    const b = e.target.closest("button[data-lista]"); if(!b) return;
+    suprimentoListaSel = b.dataset.lista; renderSuprimentoMobile();
+  });
+  document.getElementById("supm-search").addEventListener("input", e => { suprimentoFilter = e.target.value; updateListaSupMobile(); });
+
+  function linhasFiltradas(){
+    let rows = [...minimosMapa.keys()]
+      .map(id => insumos.get(id) ? {id, ...insumos.get(id)} : null)
+      .filter(r => r && r.suprimento_lista === suprimentoListaSel);
+    if(suprimentoFilter.trim()) rows = rows.filter(r => normalizeText(r.nome||"").includes(normalizeText(suprimentoFilter.trim())));
+    rows.sort((a,b) => normalizeText(a.nome||"").localeCompare(normalizeText(b.nome||"")));
+    return rows;
+  }
+  function updateListaSupMobile(){
+    const rows = linhasFiltradas();
+    const nContados = rows.filter(r => { const it = itensDoPedido.get(r.id); return it && it.estoque_local != null; }).length;
+    document.getElementById("supm-count").textContent = `${nContados} de ${rows.length} insumo${rows.length===1?"":"s"} já contado${nContados===1?"":"s"}`;
+    document.getElementById("supm-lista").innerHTML = rows.map(r => {
+      const it = itensDoPedido.get(r.id);
+      const valorAtual = it && it.estoque_local != null ? it.estoque_local : "";
+      const min = minimosMapa.get(r.id);
+      return `<div class="inv-mobile-card">
+        <div class="inv-mobile-card-head">
+          <span class="name-cell">${escapeHtml(r.nome)}</span>
+          ${valorAtual!==""?`<span class="chip ok"><span class="dot"></span>Salvo</span>`:`<span class="chip neutral">Não contado</span>`}
+        </div>
+        <div class="inv-mobile-card-body">
+          <div class="footnote">Mínimo: <strong>${fmtNum(min?min.minimo_qtd:0,3)}</strong> ${escapeHtml(r.unidade_medida||"")}</div>
+          <input type="number" min="0" step="0.001" inputmode="decimal" aria-label="Estoque local de ${escapeHtml(r.nome)}" class="supm-qtd-input" data-id="${r.id}" value="${valorAtual}" placeholder="Estoque local">
+        </div>
+      </div>`;
+    }).join("") || `<div class="empty-state">Nenhum insumo com mínimo cadastrado pra este destino nesta lista — cadastre no desktop (aba Mínimos) antes de contar.</div>`;
+    if(window.lucide) lucide.createIcons();
+  }
+  updateListaSupMobile();
+
+  document.getElementById("supm-salvar").addEventListener("click", async () => {
+    const rows = linhasFiltradas();
+    if(!rows.length){ showAlert("Nenhum insumo com mínimo cadastrado pra este destino nesta lista."); return; }
+    const inputs = [...document.querySelectorAll(".supm-qtd-input")];
+    const vazios = inputs.filter(inp => inp.value.trim()==="");
+    if(vazios.length){ showAlert(`Preencha a contagem de todos os insumos antes de salvar (${vazios.length} em branco).`); return; }
+    for(const inp of inputs){
+      await salvarItemSuprimentoPedido(destino.tipo, destino.id, suprimentoSemanaSel, inp.dataset.id, inp.value, 0, null, seqAlvo);
+    }
+    showAlert(`Contagem salva — ${inputs.length} insumo${inputs.length===1?"":"s"}.${seqAlvo>0?" Pedido extra aberto automaticamente (o pedido normal desta semana já estava fechado).":""}`);
+    renderSuprimentoMobile();
+  });
 }
 
 function renderSuprimentoMinimosTab(){
