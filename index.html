@@ -851,6 +851,36 @@ async function desperdicioSalvarRegistro(semana, dia, params){
 // 100% do motor do desktop (desperdicioSalvarRegistro, pcpCalcularDia, pcpConferenciaLinhas).
 let desperdicioMobileOrigemSel = null; // "producao:matriz" ou "cliente:<contratoId>"
 let desperdicioMobileDataSel = null;   // YYYY-MM-DD
+// 19/12/2026, pedido do Marcelo: lista fixa das cubas usadas no retorno do cliente, com o peso vazio
+// (tara) de cada uma. No celular a pessoa pesa o bruto (cuba + sobra) e o sistema desconta a tara
+// sozinho antes de gravar — só o peso líquido do alimento descartado é salvo (mesmo campo de sempre,
+// peso_retorno_kg), pra não mudar nada do cálculo de kg/R$ já existente no desktop/relatórios.
+const CUBAS_DESPERDICIO = [
+  { nome: "Pequena 1/2", taraKg: 0.5 },
+  { nome: "Grande Rasa", taraKg: 0.5 },
+  { nome: "Grande Média 4D", taraKg: 1.0 },
+  { nome: "Grande Média", taraKg: 1.2 },
+  { nome: "Grande Funda", taraKg: 1.5 },
+  { nome: "Pote Plástico", taraKg: 0.2 },
+];
+function despmAtualizarLiquido(card){
+  if(!card) return;
+  const sel = card.querySelector(".despm-cliente-cuba");
+  const bruto = card.querySelector(".despm-cliente-bruto");
+  const liquidoEl = card.querySelector(".despm-cliente-liquido");
+  if(!sel || !bruto || !liquidoEl) return;
+  const tara = sel.selectedOptions[0] ? Number(sel.selectedOptions[0].dataset.tara || 0) : 0;
+  const brutoVal = bruto.value === "" ? null : Number(bruto.value);
+  if(brutoVal == null){ liquidoEl.innerHTML = "Líquido descartado: —"; liquidoEl.style.color = ""; return; }
+  const liquido = brutoVal - tara;
+  if(liquido < 0){
+    liquidoEl.innerHTML = `Peso bruto menor que a tara da cuba (${fmtNum(tara,2)} kg) — confira a pesagem.`;
+    liquidoEl.style.color = "#b42318";
+  } else {
+    liquidoEl.innerHTML = `Líquido descartado: <strong>${fmtNum(liquido,3)} kg</strong>`;
+    liquidoEl.style.color = "";
+  }
+}
 // 19/12/2026: empilha o passo atual (origem + dia) no histórico do navegador, pra "voltar" no celular
 // desfazer um passo de cada vez (cardápio -> dia em branco -> origem em branco) em vez de sair do app.
 function despmEmpilhar(){
@@ -951,7 +981,13 @@ async function renderDesperdicioMobile(){
         ? `<div class="empty-state" style="color:#b42318;">Erro ao calcular o cardápio desse dia: ${escapeHtml(erroCalculo)}</div>`
         : !itens.length
         ? `<div class="empty-state">Nenhum prato encontrado no cardápio desse dia pra ${ehProducao?"a Cozinha Matriz":"esse cliente"}.</div>`
-        : itens.map(it => `<div class="inv-mobile-card">
+        : itens.map(it => {
+            const cubaSalva = it.salvo && it.salvo.cuba_nome ? it.salvo.cuba_nome : "";
+            const cubaConhecida = CUBAS_DESPERDICIO.find(c => c.nome === cubaSalva);
+            const taraSalva = cubaConhecida ? cubaConhecida.taraKg : 0;
+            const netoSalvo = it.salvo && it.salvo.peso_retorno_kg != null ? Number(it.salvo.peso_retorno_kg) : null;
+            const brutoInicial = netoSalvo != null ? (netoSalvo + taraSalva) : "";
+            return `<div class="inv-mobile-card">
             <div class="inv-mobile-card-head">
               <span class="name-cell">${escapeHtml(it.nome)}</span>
               ${it.salvo && it.salvo.peso_retorno_kg!=null ? `<span class="chip ok"><span class="dot"></span>Salvo</span>` : `<span class="chip neutral">Não lançado</span>`}
@@ -962,11 +998,17 @@ async function renderDesperdicioMobile(){
                 <input type="number" min="0" step="0.001" inputmode="decimal" aria-label="Kg produzido de ${escapeHtml(it.nome)}" class="despm-prod-produzido" value="${it.salvo && it.salvo.peso_produzido_kg!=null ? it.salvo.peso_produzido_kg : (it.refKg!=null?it.refKg:"")}" placeholder="Kg produzido">
                 <input type="number" min="0" step="0.001" inputmode="decimal" aria-label="Kg descartado de ${escapeHtml(it.nome)}" class="despm-prod-descartado" value="${it.salvo && it.salvo.peso_retorno_kg!=null ? it.salvo.peso_retorno_kg : ""}" placeholder="Kg descartado" style="margin-top:6px;">
               ` : `
-                <input type="number" min="0" step="0.001" inputmode="decimal" aria-label="Peso de retorno de ${escapeHtml(it.nome)}" class="despm-cliente-retorno" value="${it.salvo && it.salvo.peso_retorno_kg!=null ? it.salvo.peso_retorno_kg : ""}" placeholder="Peso retorno (kg)">
-                <input type="text" aria-label="Cuba de ${escapeHtml(it.nome)}" class="despm-cliente-cuba" value="${it.salvo && it.salvo.cuba_nome ? escapeHtml(it.salvo.cuba_nome) : ""}" placeholder="Cuba (ex.: G, P…)" style="margin-top:6px;">
+                <select aria-label="Cuba de ${escapeHtml(it.nome)}" class="despm-cliente-cuba">
+                  <option value="">Selecione a cuba…</option>
+                  ${CUBAS_DESPERDICIO.map(c => `<option value="${escapeHtml(c.nome)}" data-tara="${c.taraKg}" ${cubaSalva===c.nome?"selected":""}>${escapeHtml(c.nome)} (tara ${fmtNum(c.taraKg,2)} kg)</option>`).join("")}
+                  ${cubaSalva && !cubaConhecida ? `<option value="${escapeHtml(cubaSalva)}" data-tara="0" selected>${escapeHtml(cubaSalva)} (lançamento antigo)</option>` : ""}
+                </select>
+                <input type="number" min="0" step="0.001" inputmode="decimal" aria-label="Peso bruto (cuba + sobra) de ${escapeHtml(it.nome)}" class="despm-cliente-bruto" value="${brutoInicial}" placeholder="Peso bruto: cuba + sobra (kg)" style="margin-top:6px;">
+                <div class="footnote despm-cliente-liquido" style="margin-top:4px;">${netoSalvo!=null ? `Líquido descartado: <strong>${fmtNum(netoSalvo,3)} kg</strong>` : "Líquido descartado: —"}</div>
               `}
             </div>
-          </div>`).join("")}</div>
+          </div>`;
+          }).join("")}</div>
       ${itens.length ? `<div class="footnote" id="despm-resumo" style="text-align:center; margin-top:6px;">Total descartado: <strong>${fmtNum(resumo.kg,3)} kg</strong> · <strong>${fmtMoney(resumo.rs)}</strong></div>` : ""}
     </div>
     ${itens.length ? `<div class="inv-mobile-bar">
@@ -975,6 +1017,12 @@ async function renderDesperdicioMobile(){
   `;
   document.getElementById("despm-origem").addEventListener("change", e => { desperdicioMobileOrigemSel = e.target.value || null; despmEmpilhar(); renderDesperdicioMobile(); });
   document.getElementById("despm-data").addEventListener("change", e => { desperdicioMobileDataSel = e.target.value; despmEmpilhar(); renderDesperdicioMobile(); });
+
+  // 19/12/2026: recalcula o líquido (bruto - tara da cuba) ao vivo, conforme a pessoa digita/escolhe.
+  document.querySelectorAll("#despm-lista .despm-cliente-bruto, #despm-lista .despm-cliente-cuba").forEach(el => {
+    el.addEventListener("input", () => despmAtualizarLiquido(el.closest(".inv-mobile-card-body")));
+    el.addEventListener("change", () => despmAtualizarLiquido(el.closest(".inv-mobile-card-body")));
+  });
 
   const btnSalvar = document.getElementById("despm-salvar");
   if(btnSalvar) btnSalvar.addEventListener("click", async () => {
@@ -989,12 +1037,20 @@ async function renderDesperdicioMobile(){
         await desperdicioSalvarRegistro(semana, dia, { tipo: "producao", unidade: "matriz", fichaId, pesoRetornoKg: descartadoInp.value, pesoProduzidoKg: produzidoInp.value });
         nSalvos++; kgSalvo += Number(descartadoInp.value); rsSalvo += Number(descartadoInp.value) * custoKg;
       } else {
-        const retornoInp = card.querySelector(".despm-cliente-retorno");
-        const cubaInp = card.querySelector(".despm-cliente-cuba");
-        if(retornoInp.value === "") continue;
+        const brutoInp = card.querySelector(".despm-cliente-bruto");
+        const cubaSel = card.querySelector(".despm-cliente-cuba");
+        if(brutoInp.value === "") continue;
+        const tara = cubaSel && cubaSel.selectedOptions[0] ? Number(cubaSel.selectedOptions[0].dataset.tara || 0) : 0;
+        const liquido = Number(brutoInp.value) - tara;
+        if(liquido < 0){
+          const nomeItem = (itens.find(it => String(it.fichaId) === fichaId) || {}).nome || "um prato";
+          showAlert(`O peso bruto informado pra "${nomeItem}" é menor que a tara da cuba selecionada — confira a pesagem antes de salvar.`);
+          btnSalvar.disabled = false;
+          return;
+        }
         const refKgAttr = itens.find(it => String(it.fichaId) === fichaId);
-        await desperdicioSalvarRegistro(semana, dia, { tipo: "cliente", contratoId, fichaId, pesoRetornoKg: retornoInp.value, cubaNome: cubaInp.value, pesoEnviadoKg: refKgAttr ? refKgAttr.refKg : null });
-        nSalvos++; kgSalvo += Number(retornoInp.value); rsSalvo += Number(retornoInp.value) * custoKg;
+        await desperdicioSalvarRegistro(semana, dia, { tipo: "cliente", contratoId, fichaId, pesoRetornoKg: liquido, cubaNome: cubaSel ? cubaSel.value : "", pesoEnviadoKg: refKgAttr ? refKgAttr.refKg : null });
+        nSalvos++; kgSalvo += liquido; rsSalvo += liquido * custoKg;
       }
     }
     if(!nSalvos){ showAlert("Preencha pelo menos um prato antes de salvar."); btnSalvar.disabled = false; return; }
