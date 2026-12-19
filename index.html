@@ -704,6 +704,7 @@ const VIEWS = {
   inventario: renderInventario,
   pedidosinternos: () => renderEmConstrucao("Pedidos Internos", "inbox"),
   ajuda: renderAjuda,
+  acessos: renderAcessos,
 };
 
 // Módulos ainda não construídos — placeholder simples, só pra já existir o botão/rota.
@@ -1921,7 +1922,9 @@ const villaGrupos = [
     ["suprimento","Suprimentos","package-plus","Mínimos e pedidos"],
     ["pedidosinternos","Pedidos Internos","inbox","Em construção"],
     ["desperdicio","Desperdícios","recycle","Registros e painel"]]],
-  ["","",[["ajuda","Ajuda","circle-help","Orientações e dúvidas"]]]
+  // 19/12/2026, pedido do Marcelo: botão "ao lado de Ajuda" — só aparece pra diretoria e só fora do
+  // celular (ver possoVerView). Gerencia login e acesso só dos logins de campo (ver renderAcessos).
+  ["","",[["ajuda","Ajuda","circle-help","Orientações e dúvidas"],["acessos","Gestão de acessos","user-cog","Criar login e conceder acesso"]]]
 ];
 function villaMarcaIndicador(nome){
   const chave=String(nome).toLowerCase();
@@ -2334,6 +2337,9 @@ const VIEW_AREA = {
   desperdicio: 'desperdicio', inventario: 'inventario'
 };
 function possoVerView(view){
+  // 19/12/2026, pedido do Marcelo: "Gestão de acessos" é só diretoria E só fora do celular — checado
+  // ANTES do atalho de diretoria logo abaixo, senão o celular também liberaria.
+  if(view === 'acessos') return meusAcessos.diretoria && !villaMobile.matches;
   if(view === 'ajuda' || view === 'inicio') return true;
   if(meusAcessos.diretoria) return true;
   // 18/12/2026, pedido do Marcelo: "Pedidos Internos" (ainda "Em construção") não é mais visível pra
@@ -2355,6 +2361,9 @@ function aplicarMenuPorPerfil(){
     g.style.display = algumVisivel ? "" : "none";
   });
 }
+// 19/12/2026: reaplica o menu ao girar/redimensionar — "Gestão de acessos" precisa sumir/aparecer ao
+// cruzar o ponto de corte mobile, não só no carregamento inicial da página.
+villaMobile.addEventListener("change", () => { if(currentUser) aplicarMenuPorPerfil(); });
 
 function showLogin(){
   currentUser = null;
@@ -9013,6 +9022,175 @@ function renderInicio(){
   content.innerHTML = '<div class="villa-home">'+villaLinks(true)+'</div>';
   content.querySelectorAll(".home-card").forEach(b => b.addEventListener("click", () => goToView(b.dataset.view)));
   if(window.lucide) lucide.createIcons();
+}
+
+/* ================= Gestão de acessos (19/12/2026, pedido do Marcelo) =================
+   Só diretoria, só desktop (ver possoVerView). Cria login e concede/revoga acesso SÓ das áreas de
+   campo (ver ACESSOS_AREAS_SEGURAS) — tudo roda numa Edge Function (gestao-acessos) que usa a chave
+   de admin do Supabase, que nunca pode existir no navegador. Diretoria/PCP/financeiro continuam só
+   pelo Supabase Dashboard — trava deliberada contra autopromoção, mesmo por engano. */
+const ACESSOS_AREAS_SEGURAS = [
+  {id:"suprimentos", nome:"Suprimentos"},
+  {id:"desperdicio", nome:"Desperdícios"},
+  {id:"estoque", nome:"Estoque (requisição/baixa)"},
+  {id:"inventario", nome:"Inventário"},
+  {id:"insumos", nome:"Insumos"},
+];
+let acessosCache = null; // { acessos:[{user_id,area,nivel}], usuarios:{id:email} } — carregado sob demanda
+async function acessosChamarFunction(payload){
+  const { data, error } = await sb.functions.invoke('gestao-acessos', { body: payload });
+  if(error){
+    let msg = error.message || "Erro ao chamar a função de gestão de acessos.";
+    try{ const corpo = await error.context.json(); if(corpo && corpo.error) msg = corpo.error; }catch(_e){}
+    throw new Error(msg);
+  }
+  if(data && data.error) throw new Error(data.error);
+  return data;
+}
+async function renderAcessos(){
+  document.getElementById("page-title").textContent = "Gestão de acessos";
+  document.getElementById("page-desc").textContent = "Logins de campo — Suprimentos, Desperdícios, Estoque, Inventário, Insumos";
+  document.getElementById("topbar-actions").innerHTML = `<button class="btn primary" id="ac-novo-abrir"><i class="ico" data-lucide="user-plus"></i>Novo login</button>`;
+  const content = getContentFresh();
+  content.innerHTML = `<div class="es-wrap"><div id="ac-body">Carregando…</div></div>`;
+  document.getElementById("ac-novo-abrir").addEventListener("click", () => acessosAbrirForm(null));
+  if(window.lucide) lucide.createIcons();
+  try{
+    acessosCache = await acessosChamarFunction({ action: "listar" });
+  }catch(e){
+    document.getElementById("ac-body").innerHTML = `<div class="empty-state">${escapeHtml(mensagemErro(e, "Erro ao carregar acessos: "))}</div>`;
+    return;
+  }
+  acessosRenderTabela();
+}
+function acessosRenderTabela(){
+  const body = document.getElementById("ac-body");
+  const porUsuario = new Map(); // user_id -> [{area,nivel}]
+  (acessosCache.acessos||[]).forEach(a => {
+    if(!porUsuario.has(a.user_id)) porUsuario.set(a.user_id, []);
+    porUsuario.get(a.user_id).push(a);
+  });
+  const linhas = [...porUsuario.entries()].map(([id, areas]) => ({
+    id, email: acessosCache.usuarios[id] || "(login sem e-mail visível)", areas,
+  })).sort((a,b) => normalizeText(a.email).localeCompare(normalizeText(b.email)));
+  const nomeArea = id => (ACESSOS_AREAS_SEGURAS.find(a => a.id===id) || {}).nome || id;
+  body.innerHTML = `
+    <div class="panel">
+      <div class="panel-head"><h3><i class="ico" data-lucide="user-cog"></i>Logins de campo</h3></div>
+      <div class="panel-body">
+        <details class="vi-help v12-help"><summary>${villaIconeInsumos("info")}O que esta tela faz</summary>Cria login e concede acesso só às áreas de operação de campo (unidades@, estoque@, inventario@ e afins). Acesso de diretoria, PCP, Compras e Financeiro continua sendo concedido só pelo Supabase, de propósito — pra ninguém se autopromover por aqui, nem sem querer.</details>
+      </div>
+      <div class="table-wrap es-table"><table>
+        <thead><tr><th>Login</th><th>Acessos</th><th style="text-align:right;">Ações</th></tr></thead>
+        <tbody>${linhas.map(l => `<tr data-ac-id="${l.id}">
+          <td class="name-cell">${escapeHtml(l.email)}</td>
+          <td>${l.areas.map(a => `<span class="chip neutral" style="margin:2px 4px 2px 0;">${escapeHtml(nomeArea(a.area))} · ${a.nivel}</span>`).join("") || "—"}</td>
+          <td style="text-align:right; white-space:nowrap;">
+            <button type="button" class="btn small" data-ac-editar="${l.id}">Editar acesso</button>
+            <button type="button" class="btn small ghost" data-ac-senha="${l.id}">Resetar senha</button>
+          </td>
+        </tr>`).join("") || `<tr><td colspan="3" class="empty-state">Nenhum login de campo cadastrado ainda — use "Novo login".</td></tr>`}</tbody>
+      </table></div>
+    </div>
+    <div id="ac-form-area" style="margin-top:16px;"></div>
+  `;
+  body.querySelectorAll("[data-ac-editar]").forEach(b => b.addEventListener("click", () => {
+    const l = linhas.find(x => x.id === b.dataset.acEditar);
+    acessosAbrirForm(l);
+  }));
+  body.querySelectorAll("[data-ac-senha]").forEach(b => b.addEventListener("click", () => acessosAbrirResetSenha(b.dataset.acSenha)));
+  if(window.lucide) lucide.createIcons();
+}
+// form único pra "novo login" (usuarioExistente=null) e "editar acesso" (usuarioExistente={id,email,areas})
+function acessosAbrirForm(usuarioExistente){
+  const host = document.getElementById("ac-form-area");
+  const areasAtuais = new Map((usuarioExistente ? usuarioExistente.areas : []).map(a => [a.area, a.nivel]));
+  host.innerHTML = `
+    <div class="panel">
+      <div class="panel-head"><h3><i class="ico" data-lucide="${usuarioExistente?"pencil":"user-plus"}"></i>${usuarioExistente?`Editar acesso — ${escapeHtml(usuarioExistente.email)}`:"Novo login"}</h3></div>
+      <div class="panel-body">
+        ${usuarioExistente ? "" : `
+        <div class="menu-controls" style="margin-bottom:12px;">
+          <label class="v12-date" style="flex:1; min-width:220px;">E-mail <input type="email" id="ac-email" placeholder="ex.: unidades@bistrovillaramos.com.br"></label>
+          <label class="v12-date" style="flex:1; min-width:180px;">Senha <input type="text" id="ac-senha-nova" placeholder="mínimo 6 caracteres"></label>
+        </div>`}
+        <div class="footnote" style="margin-bottom:8px;">Marque as áreas e o nível de acesso deste login:</div>
+        <div style="display:flex; flex-direction:column; gap:8px;">
+          ${ACESSOS_AREAS_SEGURAS.map(a => `<label style="display:flex; align-items:center; gap:10px;">
+            <input type="checkbox" class="ac-area-check" data-area="${a.id}" ${areasAtuais.has(a.id)?"checked":""}>
+            <span style="min-width:200px;">${escapeHtml(a.nome)}</span>
+            <select class="ac-area-nivel" data-area="${a.id}" ${areasAtuais.has(a.id)?"":"disabled"}>
+              <option value="leitura" ${areasAtuais.get(a.id)==="leitura"?"selected":""}>Leitura</option>
+              <option value="completo" ${areasAtuais.get(a.id)!=="leitura"?"selected":""}>Completo</option>
+            </select>
+          </label>`).join("")}
+        </div>
+        <div class="es-tools" style="margin-top:16px;">
+          <button class="btn primary" id="ac-form-salvar">${usuarioExistente?"Salvar acessos":"Criar login"}</button>
+          <button class="btn ghost" id="ac-form-cancelar">Cancelar</button>
+        </div>
+      </div>
+    </div>
+  `;
+  host.querySelectorAll(".ac-area-check").forEach(chk => chk.addEventListener("change", () => {
+    host.querySelector(`.ac-area-nivel[data-area="${chk.dataset.area}"]`).disabled = !chk.checked;
+  }));
+  document.getElementById("ac-form-cancelar").addEventListener("click", () => { host.innerHTML = ""; });
+  document.getElementById("ac-form-salvar").addEventListener("click", async () => {
+    const areas = [...host.querySelectorAll(".ac-area-check:checked")].map(chk => ({
+      area: chk.dataset.area, nivel: host.querySelector(`.ac-area-nivel[data-area="${chk.dataset.area}"]`).value,
+    }));
+    if(!areas.length){ showAlert("Marque ao menos uma área de acesso."); return; }
+    const btn = document.getElementById("ac-form-salvar");
+    btn.disabled = true;
+    try{
+      if(usuarioExistente){
+        await acessosChamarFunction({ action: "atualizar_acessos", user_id: usuarioExistente.id, areas });
+        showAlert("Acessos atualizados.");
+      } else {
+        const email = document.getElementById("ac-email").value.trim();
+        const senha = document.getElementById("ac-senha-nova").value;
+        if(!email){ showAlert("Informe o e-mail do login."); btn.disabled = false; return; }
+        if(senha.length < 6){ showAlert("A senha precisa ter pelo menos 6 caracteres."); btn.disabled = false; return; }
+        await acessosChamarFunction({ action: "criar", email, senha, areas });
+        showAlert("Login criado com sucesso.");
+      }
+      await renderAcessos();
+    }catch(e){
+      showAlert(mensagemErro(e, usuarioExistente ? "Erro ao salvar acessos: " : "Erro ao criar login: "));
+      btn.disabled = false;
+    }
+  });
+}
+function acessosAbrirResetSenha(userId){
+  const host = document.getElementById("ac-form-area");
+  host.innerHTML = `
+    <div class="panel">
+      <div class="panel-head"><h3><i class="ico" data-lucide="key-round"></i>Resetar senha</h3></div>
+      <div class="panel-body">
+        <label class="v12-date">Nova senha <input type="text" id="ac-senha-reset" placeholder="mínimo 6 caracteres"></label>
+        <div class="es-tools" style="margin-top:14px;">
+          <button class="btn primary" id="ac-reset-salvar">Salvar nova senha</button>
+          <button class="btn ghost" id="ac-reset-cancelar">Cancelar</button>
+        </div>
+      </div>
+    </div>
+  `;
+  document.getElementById("ac-reset-cancelar").addEventListener("click", () => { host.innerHTML = ""; });
+  document.getElementById("ac-reset-salvar").addEventListener("click", async () => {
+    const senha = document.getElementById("ac-senha-reset").value;
+    if(senha.length < 6){ showAlert("A senha precisa ter pelo menos 6 caracteres."); return; }
+    const btn = document.getElementById("ac-reset-salvar");
+    btn.disabled = true;
+    try{
+      await acessosChamarFunction({ action: "resetar_senha", user_id: userId, senha });
+      showAlert("Senha atualizada.");
+      host.innerHTML = "";
+    }catch(e){
+      showAlert(mensagemErro(e, "Erro ao resetar senha: "));
+      btn.disabled = false;
+    }
+  });
 }
 
 function renderAjuda(){
