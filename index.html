@@ -1209,7 +1209,6 @@ async function renderSuprimento(){
   else renderSuprimentoItensTab();
   if(window.lucide) lucide.createIcons();
 }
-villaMobile.addEventListener("change", () => { if(currentView === "suprimento") renderSuprimento(); });
 
 // 19/12/2026, pedido do Marcelo: tela mobile do login único "unidades@" — só a contagem de
 // "estoque local" (reaproveita o MESMO motor/estado da aba Pedido/separação: suprimentoDestinoSel,
@@ -2153,6 +2152,10 @@ villaMenu.querySelectorAll(".group-label").forEach(btn=>btn.addEventListener("cl
   btn.setAttribute("aria-expanded",String(btn.getAttribute("aria-expanded")!=="true"));
 }));
 const villaMobile = matchMedia("(max-width: 800px)");
+// 19/12/2026: precisa vir DEPOIS da declaração de villaMobile acima (senão quebra o carregamento do
+// site inteiro com "Cannot access 'villaMobile' before initialization" — bug real que aconteceu e foi
+// corrigido no mesmo dia).
+villaMobile.addEventListener("change", () => { if(currentView === "suprimento") renderSuprimento(); });
 const villaOpen = document.getElementById("villa-open");
 const villaSide = document.getElementById("sidebar");
 const villaShade = document.getElementById("villa-shade");
