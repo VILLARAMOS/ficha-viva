@@ -1657,8 +1657,19 @@ function renderSuprimentoMobileExtra(destino, topoComum){
     if(!suprimentoExtraItensStage.length){ showAlert("Adicione ao menos 1 item antes de enviar."); return; }
     const seqAlvoExtra = suprimentoSeqExtraAlvo(destino.tipo, destino.id, suprimentoSemanaSel);
     const pedidoJaExistia = !!suprimentoPedidoAtual(destino.tipo, destino.id, suprimentoSemanaSel, seqAlvoExtra);
+    // 19/12/2026: salvarItemSuprimentoPedido agora devolve true/false — não dá mais pra assumir sucesso
+    // e limpar a solicitação se algum item falhar ao salvar (achado ao testar ao vivo: um erro de banco
+    // ficava mascarado por um alerta de "enviado com sucesso" logo em seguida, escondendo a falha real).
+    let itensSalvos = 0;
     for(const it of suprimentoExtraItensStage){
-      await salvarItemSuprimentoPedido(destino.tipo, destino.id, suprimentoSemanaSel, it.insumoId, "0", 0, String(it.qtd), seqAlvoExtra);
+      const ok = await salvarItemSuprimentoPedido(destino.tipo, destino.id, suprimentoSemanaSel, it.insumoId, "0", 0, String(it.qtd), seqAlvoExtra);
+      if(!ok) break; // o alerta de erro específico já foi mostrado por salvarItemSuprimentoPedido
+      itensSalvos++;
+    }
+    if(itensSalvos < suprimentoExtraItensStage.length){
+      suprimentoExtraItensStage = suprimentoExtraItensStage.slice(itensSalvos); // mantém só o que ainda não foi
+      renderSuprimentoMobile();
+      return;
     }
     if(!pedidoJaExistia){
       const pedidoNovo = suprimentoPedidoAtual(destino.tipo, destino.id, suprimentoSemanaSel, seqAlvoExtra);
@@ -4305,7 +4316,8 @@ async function salvarItemSuprimentoPedido(destinoTipo, destinoId, semana, insumo
     }
     await loadSuprimentoPedidos();
     suprimentoExtrasAbertos.delete(suprimentoChaveExtra(destinoTipo, destinoId, semana, seq)); // virou linha real
-  }catch(e){ showAlert(mensagemErro(e, "Erro ao salvar item do pedido: ")); }
+    return true;
+  }catch(e){ showAlert(mensagemErro(e, "Erro ao salvar item do pedido: ")); return false; }
 }
 // Fecha a lista de separação: trava o pedido (status=separado) e gera a baixa real no estoque
 // central via estoque_movimentos — reaproveita o kardex que já existe, não cria um paralelo.
