@@ -2324,6 +2324,14 @@ async function carregarMeusAcessos(){
     else meusAcessos.areas[r.area] = r.nivel;
   });
 }
+// 19/12/2026, pedido do Marcelo: login de campo "puro" (só suprimentos e/ou desperdicio, sem
+// nenhuma outra área e sem diretoria) não deve ver "Pedidos Internos" nem "Ajuda" no menu — só os
+// fluxos de campo em si. Ex.: unidades@bistrovillaramos.com.br.
+function souLoginDeCampoRestrito(){
+  if(meusAcessos.diretoria) return false;
+  const areas = Object.keys(meusAcessos.areas || {});
+  return areas.length > 0 && areas.every(a => a === 'suprimentos' || a === 'desperdicio');
+}
 // nivelMin 'leitura' aceita leitura OU completo; nivelMin 'completo' exige completo.
 function temAcesso(area, nivelMin){
   if(meusAcessos.diretoria) return true;
@@ -2344,6 +2352,7 @@ function possoVerView(view){
   // e-mails, não mais "quem tem diretoria" — hoje praticamente todo login tem) E só fora do celular —
   // checado ANTES do atalho de diretoria logo abaixo, senão quem tem diretoria também liberaria.
   if(view === 'acessos') return souAdminDeAcessos() && !villaMobile.matches;
+  if((view === 'ajuda' || view === 'pedidosinternos') && souLoginDeCampoRestrito()) return false;
   if(view === 'ajuda' || view === 'inicio') return true;
   if(meusAcessos.diretoria) return true;
   // 18/12/2026, pedido do Marcelo: "Pedidos Internos" (ainda "Em construção") não é mais visível pra
