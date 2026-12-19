@@ -1465,14 +1465,17 @@ async function renderSuprimentoMobile(){
   suprimentoSemanaSel = sd.semana;
   const destino = suprimentoDestinoAtual();
 
-  // 19/12/2026: as duas telas (contagem normal / solicitação extra avulsa) dividem o mesmo topo
-  // (destino + data), só o corpo abaixo muda — ver suprimentoMobileModo.
+  // 19/12/2026, pedido do Marcelo: 3 botões fixos no topo (em vez do toggle "Contagem"/"Solicitação
+  // extra" + toggle de lista por dentro) — cada um já escolhe modo + lista de uma vez só. abaAtual
+  // identifica qual está ativo: "contagem:<lista>" ou "extra".
+  const abaAtual = suprimentoMobileModo === "extra" ? "extra" : `contagem:${suprimentoListaSel}`;
   const topoComum = `
     <label class="v12-date">${villaIconeInsumos("map-pin")}Destino ${suprimentoDestinoSelectHtml("supm-destino")}</label>
     <label class="v12-date" style="margin-top:10px;">${villaIconeInsumos("calendar-days")}Dia da contagem <input type="date" id="supm-data" value="${suprimentoMobileDataSel}"></label>
-    <div class="seg-toggle v12-tabs v14-list" id="supm-modo" style="margin-top:10px;">
-      <button type="button" data-modo="contagem" class="${suprimentoMobileModo==="contagem"?"active":""}" aria-pressed="${suprimentoMobileModo==="contagem"}">${villaIconeInsumos(suprimentoMobileModo==="contagem"?"check":"clipboard-list")}Contagem</button>
-      <button type="button" data-modo="extra" class="${suprimentoMobileModo==="extra"?"active":""}" aria-pressed="${suprimentoMobileModo==="extra"}">${villaIconeInsumos(suprimentoMobileModo==="extra"?"check":"zap")}Solicitação extra</button>
+    <div class="seg-toggle v12-tabs v14-list" id="supm-aba" style="margin-top:10px;">
+      <button type="button" data-aba="contagem:limpeza_temperos" class="${abaAtual==="contagem:limpeza_temperos"?"active":""}" aria-pressed="${abaAtual==="contagem:limpeza_temperos"}">${villaIconeInsumos(abaAtual==="contagem:limpeza_temperos"?"check":"spray-can")}Contagem Limpeza / descartáveis / temperos</button>
+      <button type="button" data-aba="contagem:cafe_suco" class="${abaAtual==="contagem:cafe_suco"?"active":""}" aria-pressed="${abaAtual==="contagem:cafe_suco"}">${villaIconeInsumos(abaAtual==="contagem:cafe_suco"?"check":"coffee")}Contagem Café / Suco</button>
+      <button type="button" data-aba="extra" class="${abaAtual==="extra"?"active":""}" aria-pressed="${abaAtual==="extra"}">${villaIconeInsumos(abaAtual==="extra"?"check":"zap")}Solicitações Extras</button>
     </div>
   `;
 
@@ -1497,8 +1500,7 @@ async function renderSuprimentoMobile(){
     <div class="inv-mobile-scroll">
       <div class="inv-mobile-top">
         ${topoComum}
-        <div style="margin:10px 0 8px;">${suprimentoListaToggleHtml("supm-lista")}</div>
-        <div class="footnote" style="margin:0 0 10px;">Semana: ${escapeHtml(rotuloSemana(suprimentoSemanaSel))} (${intervaloSemana(suprimentoSemanaSel)})${seqAlvo>0?` · <strong>pedido extra</strong> (o pedido normal desta semana já foi separado/entregue)`:""}</div>
+        <div class="footnote" style="margin:10px 0;">Semana: ${escapeHtml(rotuloSemana(suprimentoSemanaSel))} (${intervaloSemana(suprimentoSemanaSel)})${seqAlvo>0?` · <strong>pedido extra</strong> (o pedido normal desta semana já foi separado/entregue)`:""}</div>
         <div class="search-bar" style="margin-bottom:10px;">
           <label class="v9-find">${villaIconeInsumos("search")}<input aria-label="Pesquisar" type="text" id="supm-search" placeholder="Buscar insumo…" value="${escapeHtml(suprimentoFilter)}"></label>
         </div>
@@ -1512,13 +1514,11 @@ async function renderSuprimentoMobile(){
   `;
   document.getElementById("supm-destino").addEventListener("change", e => { suprimentoDestinoSel = e.target.value; renderSuprimentoMobile(); });
   document.getElementById("supm-data").addEventListener("change", e => { suprimentoMobileDataSel = e.target.value; renderSuprimentoMobile(); });
-  document.getElementById("supm-modo").addEventListener("click", e => {
-    const b = e.target.closest("button[data-modo]"); if(!b) return;
-    suprimentoMobileModo = b.dataset.modo; renderSuprimentoMobile();
-  });
-  document.getElementById("supm-lista").addEventListener("click", e => {
-    const b = e.target.closest("button[data-lista]"); if(!b) return;
-    suprimentoListaSel = b.dataset.lista; renderSuprimentoMobile();
+  document.getElementById("supm-aba").addEventListener("click", e => {
+    const b = e.target.closest("button[data-aba]"); if(!b) return;
+    if(b.dataset.aba === "extra"){ suprimentoMobileModo = "extra"; }
+    else { suprimentoMobileModo = "contagem"; suprimentoListaSel = b.dataset.aba.split(":")[1]; }
+    renderSuprimentoMobile();
   });
   document.getElementById("supm-search").addEventListener("input", e => { suprimentoFilter = e.target.value; updateListaSupMobile(); });
 
@@ -1570,15 +1570,21 @@ async function renderSuprimentoMobile(){
 // 19/12/2026, pedido do Marcelo: colaborador em campo pede um item fora da contagem semanal (ex. acabou
 // o detergente no meio da semana) e isso já precisa cair na conta de consumo da unidade. Não é a
 // recontagem da semana inteira (isso já existe, é o "+ Pedido extra" do desktop/contagem) — é 1 ou
-// poucos itens, rápido, de qualquer insumo cadastrado no sistema (não só os com mínimo pra este
-// destino). Cai como uma caixa extra (seq>0) já com o chip "Pedido extra" de sempre, marcada nas
-// observações como solicitação avulsa — mas ainda em rascunho: quem separa confere e fecha, a baixa real
-// de estoque só acontece nesse fechamento (ver fecharSuprimentoPedido), igual a qualquer outro pedido.
+// poucos itens, rápido. 19/12/2026 (ajuste a pedido do Marcelo, revendo a decisão anterior): só pode
+// pedir insumo que já esteja na lista de abastecimento cadastrada pra esta unidade (mínimo cadastrado,
+// nas duas listas — limpeza/temperos e café/suco) — não busca mais o catálogo inteiro de insumos.
+// Cai como uma caixa extra (seq>0) já com o chip "Pedido extra" de sempre, marcada nas observações como
+// solicitação avulsa — mas ainda em rascunho: quem separa confere e fecha, a baixa real de estoque só
+// acontece nesse fechamento (ver fecharSuprimentoPedido), igual a qualquer outro pedido.
 function renderSuprimentoMobileExtra(destino, topoComum){
   const content = getContentFresh();
   content.innerHTML = `<div class="es-wrap"><div id="supm-body"></div></div>`;
   const sub = document.getElementById("supm-body");
-  const insumosAtivos = [...insumos.entries()].filter(([,ins]) => ins.ativo !== false).sort((a,b) => normalizeText(a[1].nome).localeCompare(normalizeText(b[1].nome)));
+  const minimosMapa = suprimentoMinimoPorDestino(destino.tipo, destino.id);
+  const insumosDoAbastecimento = [...minimosMapa.keys()]
+    .map(id => insumos.get(id) ? [id, insumos.get(id)] : null)
+    .filter(Boolean)
+    .sort((a,b) => normalizeText(a[1].nome).localeCompare(normalizeText(b[1].nome)));
   sub.innerHTML = `
     <div class="inv-mobile-scroll">
       <div class="inv-mobile-top">
@@ -1586,8 +1592,9 @@ function renderSuprimentoMobileExtra(destino, topoComum){
         <div class="footnote" style="margin:10px 0;">Semana: ${escapeHtml(rotuloSemana(suprimentoSemanaSel))} (${intervaloSemana(suprimentoSemanaSel)}) · destino <strong>${escapeHtml(destino.nome)}</strong></div>
         <div class="field">
           <label for="supm-extra-insumo">Insumo</label>
-          <input type="text" id="supm-extra-insumo" list="supm-extra-dl" autocomplete="off" placeholder="Buscar qualquer insumo…">
-          <datalist id="supm-extra-dl">${insumosAtivos.map(([id,ins]) => `<option value="${escapeHtml(ins.nome)}" data-id="${id}"></option>`).join("")}</datalist>
+          <input type="text" id="supm-extra-insumo" list="supm-extra-dl" autocomplete="off" placeholder="Buscar na lista de abastecimento…" ${insumosDoAbastecimento.length?"":"disabled"}>
+          <datalist id="supm-extra-dl">${insumosDoAbastecimento.map(([id,ins]) => `<option value="${escapeHtml(ins.nome)}" data-id="${id}"></option>`).join("")}</datalist>
+          ${insumosDoAbastecimento.length?"":`<div class="footnote" style="color:var(--critical);">Nenhum insumo com mínimo cadastrado pra este destino ainda — cadastre no desktop (aba Mínimos) antes de pedir.</div>`}
         </div>
         <div class="field" style="margin-top:10px;">
           <label for="supm-extra-qtd">Quantidade</label>
@@ -1604,9 +1611,11 @@ function renderSuprimentoMobileExtra(destino, topoComum){
   `;
   document.getElementById("supm-destino").addEventListener("change", e => { suprimentoDestinoSel = e.target.value; renderSuprimentoMobile(); });
   document.getElementById("supm-data").addEventListener("change", e => { suprimentoMobileDataSel = e.target.value; renderSuprimentoMobile(); });
-  document.getElementById("supm-modo").addEventListener("click", e => {
-    const b = e.target.closest("button[data-modo]"); if(!b) return;
-    suprimentoMobileModo = b.dataset.modo; renderSuprimentoMobile();
+  document.getElementById("supm-aba").addEventListener("click", e => {
+    const b = e.target.closest("button[data-aba]"); if(!b) return;
+    if(b.dataset.aba === "extra"){ suprimentoMobileModo = "extra"; }
+    else { suprimentoMobileModo = "contagem"; suprimentoListaSel = b.dataset.aba.split(":")[1]; }
+    renderSuprimentoMobile();
   });
 
   function atualizarStage(){
@@ -1633,7 +1642,7 @@ function renderSuprimentoMobileExtra(destino, topoComum){
     const inpNome = document.getElementById("supm-extra-insumo");
     const inpQtd = document.getElementById("supm-extra-qtd");
     const opt = [...document.querySelectorAll("#supm-extra-dl option")].find(o => o.value === inpNome.value);
-    if(!opt){ showAlert("Escolha um insumo da lista (digite e selecione uma das opções)."); return; }
+    if(!opt){ showAlert("Escolha um insumo da lista de abastecimento desta unidade (digite e selecione uma das opções)."); return; }
     if(inpQtd.value.trim()===""||Number(inpQtd.value)<=0){ showAlert("Informe uma quantidade maior que zero."); return; }
     const insumoId = opt.dataset.id;
     const ins = insumos.get(insumoId);
