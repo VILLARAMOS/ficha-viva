@@ -1467,7 +1467,7 @@ async function renderSuprimentoMobile(){
           <label class="v9-find">${villaIconeInsumos("search")}<input aria-label="Pesquisar" type="text" id="supm-search" placeholder="Buscar insumo…" value="${escapeHtml(suprimentoFilter)}"></label>
         </div>
       </div>
-      <div id="supm-lista"></div>
+      <div id="supm-itens"></div>
       <div class="footnote" id="supm-count" style="text-align:center; margin-top:6px;"></div>
     </div>
     <div class="inv-mobile-bar">
@@ -1493,7 +1493,7 @@ async function renderSuprimentoMobile(){
     const rows = linhasFiltradas();
     const nContados = rows.filter(r => { const it = itensDoPedido.get(r.id); return it && it.estoque_local != null; }).length;
     document.getElementById("supm-count").textContent = `${nContados} de ${rows.length} insumo${rows.length===1?"":"s"} já contado${nContados===1?"":"s"}`;
-    document.getElementById("supm-lista").innerHTML = rows.map(r => {
+    document.getElementById("supm-itens").innerHTML = rows.map(r => {
       const it = itensDoPedido.get(r.id);
       const valorAtual = it && it.estoque_local != null ? it.estoque_local : "";
       const min = minimosMapa.get(r.id);
@@ -1805,7 +1805,8 @@ function renderSuprimentoOrcamentoTab(){
 
   const linhasFixas = ["matriz","filial"].map(u => {
     const fixo = suprimentoOrcamentoFixoDe(u, suprimentoMesSel);
-    const gasto = suprimentoGastoNoMes(u, null, suprimentoMesSel);
+    // 19/12/2026: o R$1/refeição é só do bloco limpeza/descartáveis — café/suco não entra aqui (vai pro CMV, à parte)
+    const gasto = suprimentoGastoNoMes(u, null, suprimentoMesSel, "limpeza_temperos");
     const valorFixo = fixo ? fixo.valor_mensal : 0;
     const pct = valorFixo>0 ? (gasto.total/valorFixo) : null;
     return {unidade:u, label: u==="matriz"?"Matriz":"Filial", valorFixo, gasto, pct};
@@ -1819,6 +1820,7 @@ function renderSuprimentoOrcamentoTab(){
         <div class="menu-controls" style="margin-bottom:0;">
           <label class="v12-date">${villaIconeInsumos("calendar-days")}Mês <select id="sup-orc-mes">${mesesOpts.map(m=>`<option value="${m}" ${m===suprimentoMesSel?"selected":""}>${suprimentoFmtMes(m)}</option>`).join("")}</select></label>
         </div>
+        <p class="footnote" style="margin:8px 0 0;">Gasto considera só limpeza/embalagens/descartáveis/temperos — café/suco entra na conta do CMV, à parte.</p>
       </div>
       <div class="table-wrap es-table"><table>
         <thead><tr><th>Destino</th><th style="text-align:right;">Orçamento fixo (R$/mês)</th><th style="text-align:right;">Gasto no mês</th><th style="text-align:right;">% do orçamento</th></tr></thead>
@@ -4204,12 +4206,20 @@ async function salvarSuprimentoOrcamentoFixo(unidade, competenciaYMD, valorStr){
 // 25/11/2026: não precisou mudar nada aqui por causa do pedido extra (seq) — já soma TODAS as linhas do
 // destino no mês (não filtra por seq), então um pedido extra confirmado no mesmo destino/semana só soma
 // mais um pedido no total, igual à mesma lógica já aplicada no fechamento do café.
-function suprimentoGastoNoMes(destinoTipo, destinoId, competenciaYMD){
+// 19/12/2026, pedido do Marcelo: o orçamento fixo (R$1/refeição) é só do bloco limpeza/embalagens/
+// descartáveis/temperos — café/suco entra noutra conta (CMV), ainda não calculada. Por isso o "gasto no
+// mês" aceita filtrar por `suprimento_lista`; sem o parâmetro, soma tudo (comportamento de antes, usado
+// onde ainda não há meta pra comparar, ex. orçamento por cliente).
+function suprimentoGastoNoMes(destinoTipo, destinoId, competenciaYMD, listaFiltro){
   const mesId = competenciaYMD.slice(0,7);
   let total = 0, nPedidos = 0;
   suprimentoPedidos.forEach(p => {
     if(p.destino_tipo!==destinoTipo || (p.destino_id||null)!==(destinoId||null) || p.status==="cancelado" || !p.semana) return;
-    if(mesDoDia(p.semana, "QUARTA") === mesId){ total += (p.valor_total||0); nPedidos++; }
+    if(mesDoDia(p.semana, "QUARTA") !== mesId) return;
+    const itensConsiderados = listaFiltro ? (p.itens||[]).filter(it => { const ins = insumos.get(it.insumo_id); return ins && ins.suprimento_lista === listaFiltro; }) : (p.itens||[]);
+    const valor = listaFiltro ? itensConsiderados.reduce((s,it) => s + (it.subtotal||0), 0) : (p.valor_total||0);
+    if(listaFiltro && !itensConsiderados.length) return;
+    total += valor; nPedidos++;
   });
   return { total, nPedidos };
 }
